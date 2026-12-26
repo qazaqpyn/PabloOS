@@ -4,7 +4,8 @@
 #include "lvgl.h"
 #include "app.h"
 
-static uint16_t fb[360*360], buf[360*360];
+static uint16_t fb[360*360];
+static uint16_t buf[360*360] __attribute__((aligned(16)));   /* LVGL asserts, and hangs, otherwise */
 static uint32_t now;
 static int px, py; static bool down;
 static uint32_t tick(void){ return now; }
@@ -31,6 +32,13 @@ void net_select_thread(const char *i){ printf("select_thread: '%s'\n",i); }
 void audio_start(void){ printf("audio_start\n"); }
 void audio_stop(bool s){ printf("audio_stop: %d\n",s); }
 float audio_level(void){ return (now/60)%5/5.0f; }
+void audio_hush(void){ printf("audio_hush\n"); }
+static bool speak_on=true, boot=false;
+bool net_speak_enabled(void){ return speak_on; }
+void net_set_speak(bool on){ speak_on=on; printf("set_speak: %d\n",on); }
+int bsp_user_button_init(void){ return 0; }
+int bsp_button_get_pressed(int b, bool *p){ (void)b; *p=boot; return 0; }
+static void press(int ms){ boot=true; run(ms); boot=false; run(300); }
 
 int main(void){
     lv_init(); lv_tick_set_cb(tick);
@@ -47,6 +55,11 @@ int main(void){
     tap(180,104); run(1500); shot("01b_tapped_away");   /* tap the orb: message put away */
     tap(180,164); run(1500); shot("01c_tapped_back");
     run(46000); shot("01d_after_45s");
+    ui_chat(PET_HAPPY,"All 42 tests pass now."); ui_speaking(true); run(900); shot("01e_speaking"); ui_speaking(false);
+    tap(272,72); run(300); shot("01f_speaker_off"); tap(272,72); run(100);
+    printf("-- BOOT tap on home\n"); press(100); shot("01g_boot_tap");
+    printf("-- BOOT tap in settings\n"); tap(108,298); run(300); press(100); shot("01h_back_from_settings");
+    printf("-- BOOT hold in settings\n"); tap(108,298); run(300); boot=true; run(700); shot("01i_boot_hold"); boot=false; run(300);
     px=180;py=308;down=true; run(900); shot("02_listening"); down=false; run(200);
     ui_confirm("Please run the tests again and tell me if anything fails."); run(300); shot("03_confirm");
     tap(236,289); run(200);                       /* Send */

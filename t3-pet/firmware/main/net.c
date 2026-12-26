@@ -28,10 +28,11 @@
 #define GOT_IP          BIT0
 #define LOST            BIT1
 #define REPLY_MAX       (16 * 1024)
+#define SPEECH_MAX      (SAMPLE_RATE * 2 * 60)   // one minute of sound
 
 static const char *TAG = "net";
 
-typedef enum { CMD_SEND, CMD_VOICE, CMD_TS, CMD_SCAN, CMD_JOIN, CMD_HOME, CMD_THREADS, CMD_SELECT } cmd_kind_t;
+typedef enum { CMD_SEND, CMD_VOICE, CMD_TS, CMD_SCAN, CMD_JOIN, CMD_HOME, CMD_THREADS, CMD_SELECT, CMD_SPEAK } cmd_kind_t;
 
 typedef struct {
     cmd_kind_t kind;
@@ -62,6 +63,8 @@ static int last_seq = -1;
 static bool thinking;
 static bool offline_shown;
 static bool via_tailscale;
+static volatile bool speak_on = true;
+static bool speak_due;   // a new reply is waiting to be read aloud
 
 // ---------------------------------------------------------------- settings
 
@@ -77,6 +80,9 @@ static void load_settings(void)
     uint8_t on = 0;
     nvs_get_u8(h, "ts_on", &on);
     ts_on = on;
+    uint8_t speak = 1;
+    nvs_get_u8(h, "speak", &speak);
+    speak_on = speak;
     nvs_close(h);
 }
 
@@ -86,6 +92,7 @@ static void save_settings(void)
     if (nvs_open("pet", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_blob(h, "nets", &nets, sizeof(nets));
     nvs_set_u8(h, "ts_on", ts_on);
+    nvs_set_u8(h, "speak", speak_on);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -474,6 +481,7 @@ static void apply_state(const cJSON *json)
     thinking = strcmp(state, "thinking") == 0;
     if (seq == last_seq) return;
     last_seq = seq;
+    ESP_LOGI(TAG, "state: %s (%d characters)", state, (int)strlen(reply));
 
     char *text = heap_caps_malloc(2600, MALLOC_CAP_SPIRAM);
     if (!text) return;
@@ -491,6 +499,60 @@ static void apply_state(const cJSON *json)
         ui_chat(PET_IDLE, "");   // nothing to read: the orb gets the whole screen
     }
     free(text);
+    // Only replies we watched being written are read aloud, not old ones found at start-up.
+    if (was_thinking && !thinking && reply[0] && strcmp(state, "error") != 0) speak_due = true;
+}
+
+// Fetches the latest reply as sound and hands it to the speaker.
+static void fetch_speech(void)
+{
+    unsigned turn = audio_turn();
+    ESP_LOGI(TAG, "fetching speech");
+    conn_t c;
+    if (!conn_open(&c)) {
+        ESP_LOGW(TAG, "speech: cannot reach the Mac");
+        return;
+    }
+
+    char head[200];
+    int n = snprintf(head, sizeof(head),
+                     "GET /v1/speech HTTP/1.1\r\nHost: pet\r\nX-Pet-Token: %s\r\nConnection: close\r\n\r\n",
+                     PET_TOKEN);
+    size_t got = 0, size = 0;
+    char *start = NULL;
+    uint8_t *sound = NULL;
+    if (conn_send(&c, head, n)) {
+        // First the headers, which may arrive together with the first of the sound.
+        while (!start && got < REPLY_MAX - 1) {
+            int r = conn_recv(&c, reply_buf + got, REPLY_MAX - 1 - got, 30000);
+            if (r <= 0) break;
+            got += r;
+            reply_buf[got] = 0;
+            start = strstr(reply_buf, "\r\n\r\n");
+        }
+    }
+    int status = 0;
+    if (start && sscanf(reply_buf, "HTTP/1.1 %d", &status) == 1 && status == 200) {
+        start += 4;
+        char *length = strcasestr(reply_buf, "content-length:");
+        size = length && length < start ? strtoul(length + 15, NULL, 10) : 0;
+        if (size > 1 && size <= SPEECH_MAX) sound = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+    }
+    if (sound) {
+        size_t have = got - (start - reply_buf);
+        if (have > size) have = size;
+        memcpy(sound, start, have);
+        while (have < size && turn == audio_turn()) {   // stop if the user starts talking
+            int r = conn_recv(&c, sound + have, size - have, 15000);
+            if (r <= 0) break;
+            have += r;
+        }
+        ESP_LOGI(TAG, "speech: %u of %u bytes", (unsigned)have, (unsigned)size);
+        audio_play((int16_t *)sound, have / 2, turn);
+    } else if (status != 404) {
+        ESP_LOGW(TAG, "no speech (status %d)", status);
+    }
+    conn_close(&c);
 }
 
 static void poll_state(void)
@@ -574,6 +636,11 @@ static void handle(const cmd_t *cmd)
 {
     switch (cmd->kind) {
     case CMD_SEND:    post_json("/v1/chat", "text", cmd->a); break;
+    case CMD_SPEAK:
+        speak_on = cmd->on;
+        save_settings();
+        speak_due = cmd->on;
+        break;
     case CMD_VOICE:   send_voice(cmd->samples, cmd->count); break;
     case CMD_SELECT:  post_json("/v1/thread", "id", cmd->a); break;
     case CMD_THREADS: load_threads(); break;
@@ -634,6 +701,10 @@ static void net_task(void *arg)
             if (ml && !ts_stopping) microlink_rebind(ml);
         }
         ts_tick();
+        if (speak_due && !thinking) {
+            speak_due = false;
+            if (speak_on && wifi_up()) fetch_speech();
+        }
         if (wifi_up() && now >= next_poll) {
             poll_state();
             next_poll = esp_timer_get_time() + (thinking ? 1000000LL : 4000000LL);
@@ -658,6 +729,8 @@ void net_send_text(const char *text) { post((cmd_t){ .kind = CMD_SEND, .a = strd
 void net_send_voice(int16_t *samples, size_t count) { post((cmd_t){ .kind = CMD_VOICE, .samples = samples, .count = count }); }
 void net_set_tailscale(bool on) { post((cmd_t){ .kind = CMD_TS, .on = on }); }
 bool net_tailscale_enabled(void) { return ts_on; }
+void net_set_speak(bool on) { speak_on = on; post((cmd_t){ .kind = CMD_SPEAK, .on = on }); }
+bool net_speak_enabled(void) { return speak_on; }
 void net_scan_wifi(void) { post((cmd_t){ .kind = CMD_SCAN }); }
 void net_join_wifi(const char *ssid, const char *pass) { post((cmd_t){ .kind = CMD_JOIN, .a = strdup(ssid), .b = strdup(pass) }); }
 void net_toggle_home(const char *ssid) { post((cmd_t){ .kind = CMD_HOME, .a = strdup(ssid) }); }

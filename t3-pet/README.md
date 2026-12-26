@@ -18,16 +18,13 @@ pet (ESP32) --home Wi-Fi, or Tailscale--> bridge on your Mac --> T3 Code (chats 
 
 | Part | State |
 |---|---|
-| Firmware | Compiles (ESP-IDF 5.5.4). **Never run on the board.** |
-| Bridge chat | Tested: two messages and replies through a throwaway T3 Code server. |
-| Bridge with the desktop T3 Code app | Not tested (the app was closed). |
-| Voice | T3 accepts the audio format the bridge sends. **No real transcription tested** (no speech model on the test server). |
-| Screens and taps | Tested in the Mac simulator only. |
-| Microphone, Wi-Fi, Tailscale | Not tested. |
-| Setup on this Mac | `setup` not run yet, board not plugged in. |
+| Board | Flashed and running: screen, touch and Wi-Fi work. |
+| Chat from the board | Works with the desktop T3 Code app. |
+| Voice messages and spoken replies | Work. |
+| BOOT button | Works. |
+| Tailscale | Not tested. |
 
-**Next step:** plug in the board and follow [Set it up](#set-it-up). Expect to fix things on the
-first real run.
+**Next step:** test Tailscale.
 
 ## Set it up
 
@@ -55,7 +52,7 @@ Options:
 | Option | Meaning |
 |---|---|
 | `--project /path/to/folder` | Let the pet work in your own project instead of `pet-home`. |
-| `--model <slug>` | Model for new pet chats, for example `claude-haiku-4-5` for quick replies. |
+| `--model <slug>` | Model for new pet chats. Default `claude-haiku-5-5`. A chat keeps the model it started with. |
 | `--provider <id>` | T3 provider instance. Default `claudeAgent`. |
 
 Keep Tailscale on while you run it, or the Tailscale address is left empty.
@@ -94,7 +91,11 @@ If you close the QR code too early, switch Tailscale off and on again.
 
 | You want to | Do this |
 |---|---|
-| Talk | Hold **Talk**. Up to 20 seconds. Then **Send** or **Cancel**. |
+| Talk | Hold the microphone on screen, or the **BOOT** button. Up to 20 seconds. Then **Send** or **Cancel**. |
+| Go back | Tap **BOOT**. |
+| Turn spoken replies on or off | Speaker button at the top right. Turning it on reads the latest reply. |
+| Stop him speaking | Tap the orb, or press BOOT. |
+| Switch off or on | Hold **PWR** 2 seconds (built into the board; software cannot use this button). |
 | Type or use a quick phrase | Keyboard button. |
 | Answer the agent's question | Just talk or type: your message is sent as the answer. |
 | Switch or start a chat | gear → **Chats** (shows up to 8 chats of the pet's project). |
@@ -124,6 +125,20 @@ bring it back. It is put away by itself after 45 seconds when nothing is waiting
 | Tailscale switch **on** | Direct, falls back to Tailscale | Tailscale |
 
 Your Mac must be awake, with T3 Code open and the bridge running.
+
+## Changing Pablo's voice
+
+The voice comes from your Mac. See the list, then pick one; you hear it on the Mac and Pablo uses
+it from his next reply.
+
+```bash
+node t3-pet/bridge/pet-bridge.mjs voice
+```
+```bash
+node t3-pet/bridge/pet-bridge.mjs voice Samantha
+```
+Better versions of the voices can be downloaded in **System Settings → Accessibility → Spoken
+Content → System voice → Manage Voices**.
 
 ## Safety
 
@@ -169,6 +184,8 @@ the "plugin".
   `GET /api/voice/status` and `POST /api/voice/transcribe`.
   The body is `[uint32 LE: options length | 0x80000000][options JSON][16 kHz mono PCM16]`.
   This is T3 Code's **internal** API (read from version 0.1.17), so an update could break it.
+- **Speech:** `say` on the Mac, voice Daniel ([change it](#changing-pablos-voice)), at most
+  one minute. A speaker must be connected to the board.
 - **Screen text:** replies are stripped of markdown, turned into plain ASCII and cut at 1800
   characters.
 
@@ -181,6 +198,7 @@ API for the pet (every request needs the header `X-Pet-Token`):
 | `GET /v1/threads` | | `{threads: [{id, title, current}]}` |
 | `POST /v1/thread` | `{"id": "…"}`, `""` for a new chat | the state |
 | `POST /v1/voice` | raw 16 kHz mono PCM16, max 30 s | `{text}` |
+| `GET /v1/speech` | | the latest reply as raw 16 kHz mono PCM16; `404` if there is none |
 
 `bridge/config.json` (created for you): `port`, `project`, `threadId`, `provider`, `model`,
 `token`. Environment variables for testing: `T3_BIN`, `T3CODE_HOME`, `PET_CONFIG`, `PET_HEADER`.
@@ -193,7 +211,7 @@ API for the pet (every request needs the header `X-Pet-Token`):
 | `main/orb.c` | Draws the orb, without LVGL. |
 | `main/ui.c` | Pablo, chat text, keyboard, settings, Wi-Fi, chats, QR code. |
 | `main/net.c` | Wi-Fi, the Tailscale switch, a small HTTP client, polling (1 s while thinking, else 4 s). |
-| `main/audio.c` | Push-to-talk recording from the two microphones. |
+| `main/audio.c` | Push-to-talk recording and speech playback. |
 | `main/app.h` | How those three talk to each other. |
 | `main/pet_config.h` | Written by `setup`. Secret; not to be shared. |
 | `sdkconfig.defaults` | Board, screen, network and Tailscale settings. |

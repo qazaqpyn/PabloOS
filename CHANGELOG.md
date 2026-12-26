@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 (26 December 2026)
+
+- Spoken replies through the speaker, with an on/off button on the screen.
+- BOOT button: tap to go back, hold to talk.
+- Choose Pablo's voice with `pet-bridge.mjs voice`.
+- New chats use Claude Haiku 5.5.
+- First run on the real board: screen, touch, Wi-Fi, voice chat, spoken replies and the BOOT
+  button work. Tailscale is not tested yet.
+
 ## 0.1.0 (26 December 2026), first version
 
 **Built**

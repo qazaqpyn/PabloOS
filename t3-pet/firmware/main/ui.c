@@ -22,7 +22,8 @@ typedef enum { P_HOME, P_CONFIRM, P_QUICK, P_KEYBOARD, P_SETTINGS, P_WIFI, P_CHA
 static page_t page = P_HOME;
 static lv_obj_t *overlay;
 static lv_obj_t *status_label, *reply_box, *reply_label;
-static lv_obj_t *orb, *talk_ring, *home_buttons[3];
+static lv_obj_t *orb, *talk_ring, *home_buttons[4], *speak_label;
+static bool speaking;
 static lv_obj_t *ts_label, *wifi_list, *chat_list, *textarea;
 static pet_mood_t mood = PET_IDLE;
 static uint32_t mood_since, message_since;
@@ -379,11 +380,11 @@ static float orb_s = ORB_BIG_S, orb_y = ORB_BIG_Y, spin, seconds, tint[3] = {0, 
 static void set_status_line(void)
 {
     const look_t *l = &LOOKS[mood];
-    const char *text = l->word ? l->word : net_status;
+    const char *text = speaking ? "SPEAKING" : l->word ? l->word : net_status;
     if (strcmp(lv_label_get_text(status_label), text)) lv_label_set_text(status_label, text);
     lv_color_t color = lv_color_make(l->r, l->g, l->b);
     lv_obj_set_style_text_color(status_label, color, 0);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         if (home_buttons[i]) lv_obj_set_style_border_color(home_buttons[i], color, 0);
     }
     if (talk_ring) lv_obj_set_style_arc_color(talk_ring, color, LV_PART_MAIN);
@@ -404,7 +405,12 @@ static void set_message(bool open)
     else lv_obj_add_flag(reply_box, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void on_orb(lv_event_t *e) { set_message(!message_open); }
+// A tap on Pablo stops him speaking; otherwise it shows or hides the message.
+static void on_orb(lv_event_t *e)
+{
+    if (speaking) audio_hush();
+    else set_message(!message_open);
+}
 
 static void draw_orb(float dt)
 {
@@ -422,7 +428,7 @@ static void draw_orb(float dt)
     if (size > ORB_MAX) size = ORB_MAX;
     const orb_frame_t frame = {
         .scale = orb_s, .spin = spin, .time = seconds, .particles = particles,
-        .level = mood == PET_LISTEN ? audio_level() : 0,
+        .level = mood == PET_LISTEN || speaking ? audio_level() : 0,
     };
     orb_render(orb_light, size, &frame);
     orb_palette(palette, (int)(tint[0] + 0.5f), (int)(tint[1] + 0.5f), (int)(tint[2] + 0.5f));
@@ -459,7 +465,7 @@ static void animate(lv_timer_t *timer)
     last = start;
 
     if (mood == PET_HAPPY && lv_tick_elaps(mood_since) > 8000) set_mood(PET_IDLE);
-    if (message_open && mood == PET_IDLE && lv_tick_elaps(message_since) > MESSAGE_MS) set_message(false);
+    if (message_open && mood == PET_IDLE && !speaking && lv_tick_elaps(message_since) > MESSAGE_MS) set_message(false);
 
     bool home = page == P_HOME;     // nothing to draw behind another page
     if (home && orb_light && orb_pixels) {
@@ -501,6 +507,68 @@ static void on_talk(lv_event_t *e)
     } else {
         audio_stop(true);
     }
+}
+
+// ---- speaker on/off
+
+static void show_speak_button(void)
+{
+    bool on = net_speak_enabled();
+    lv_label_set_text(speak_label, on ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_MUTE);
+    lv_obj_set_style_text_color(speak_label, on ? TEXT : MUTED, 0);
+}
+
+static void on_speak(lv_event_t *e)
+{
+    bool on = !net_speak_enabled();
+    if (!on) audio_hush();
+    net_set_speak(on);
+    show_speak_button();
+}
+
+// ---- the BOOT button on the side: tap = back, hold = talk
+
+#define HOLD_MS 300
+
+static void go_back(bool was_speaking)
+{
+    switch (page) {
+    case P_HOME:     if (!was_speaking) set_message(false); break;   // the press already hushed him
+    case P_CONFIRM:  on_discard(NULL); break;
+    case P_KEYBOARD: if (join_ssid[0]) on_wifi(NULL); else close_page(); break;
+    case P_WIFI:
+    case P_CHATS:    on_settings(NULL); break;
+    default:         close_page(); break;
+    }
+}
+
+static void boot_poll(lv_timer_t *timer)
+{
+    static bool was_down, listening, was_speaking;
+    static uint32_t since;
+    bool down = false;
+    if (bsp_button_get_pressed(BSP_BUTTON_ID_BOOT, &down) != ESP_OK) return;
+
+    if (down && !was_down) {
+        // Record from the first moment, so the first word is not cut off.
+        since = lv_tick_get();
+        listening = false;
+        was_speaking = speaking;
+        audio_start();
+    } else if (down && !listening && lv_tick_elaps(since) >= HOLD_MS) {
+        listening = true;
+        ESP_LOGI("boot", "hold: listening");
+        close_page();
+        set_mood(PET_LISTEN);
+        set_message(false);
+    } else if (!down && was_down) {
+        audio_stop(listening);
+        if (!listening) {
+            ESP_LOGI("boot", "tap: back");
+            go_back(was_speaking);
+        }
+    }
+    was_down = down;
 }
 
 // A thin glowing circle that can be pressed.
@@ -581,13 +649,33 @@ void ui_init(void)
     home_buttons[0] = gear;
     home_buttons[1] = talk;
     home_buttons[2] = type;
+
+    lv_obj_t *speak = button(screen, "", 40, 40, BG);
+    lv_obj_align(speak, LV_ALIGN_TOP_MID, 92, 52);
+    lv_obj_set_style_border_width(speak, 2, 0);
+    lv_obj_set_style_border_opa(speak, LV_OPA_50, 0);
+    lv_obj_add_event_cb(speak, on_speak, LV_EVENT_CLICKED, NULL);
+    speak_label = label(speak, "", &lv_font_montserrat_16, TEXT);
+    lv_obj_center(speak_label);
+    show_speak_button();
+    home_buttons[3] = speak;
     set_status_line();
 
     lv_timer_create(animate, 40, NULL);
+    if (bsp_user_button_init() == ESP_OK) lv_timer_create(boot_poll, 20, NULL);
     bsp_display_unlock();
 }
 
 // ---------------------------------------------------------------- called by other tasks
+
+void ui_speaking(bool on)
+{
+    bsp_display_lock(0);
+    speaking = on;
+    message_since = lv_tick_get();
+    set_status_line();
+    bsp_display_unlock();
+}
 
 void ui_status(const char *text)
 {

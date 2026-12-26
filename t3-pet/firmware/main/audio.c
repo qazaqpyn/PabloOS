@@ -1,6 +1,8 @@
-// Push-to-talk recording from the board's two microphones (16 kHz mono PCM16).
+// Push-to-talk recording from the two microphones, and speech on the speaker (16 kHz mono PCM16).
+// One task does both, so they never use the audio chips at the same time.
 #include "app.h"
 #include "bsp_board_extra.h"
+#include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -10,7 +12,11 @@
 
 static const char *TAG = "audio";
 static TaskHandle_t task;
-static volatile bool holding, wanted;
+static volatile bool holding, wanted, record_pending, hush;
+static volatile unsigned turn;
+static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
+static int16_t *speech;           // waiting to be played
+static size_t speech_count;
 static bool ready;
 static volatile float level;
 
@@ -49,20 +55,68 @@ static void record(void)
     }
     bsp_extra_audio_session_release(BSP_EXTRA_AUDIO_OWNER_RECORDER);
 
-    if (wanted && count >= SAMPLE_RATE / 2) {
+    if (!wanted) {
+        free(mono);           // a tap, not a sentence: say nothing
+    } else if (count >= SAMPLE_RATE / 2) {
         ui_chat(PET_THINK, "Turning your voice into text...");
         net_send_voice(mono, count);
     } else {
         free(mono);
-        ui_chat(PET_IDLE, wanted ? "Hold the button while you talk." : "Cancelled.");
+        ui_chat(PET_IDLE, "Hold the button while you talk.");
     }
+}
+
+static void play(const int16_t *samples, size_t count)
+{
+    if (!ready || bsp_extra_audio_session_acquire(BSP_EXTRA_AUDIO_OWNER_RECORDER) != ESP_OK) return;
+    if (bsp_audio_voice_open(SAMPLE_RATE, false) == ESP_OK) {
+        ui_speaking(true);
+        int16_t stereo[BLOCK_FRAMES * BSP_AUDIO_VOICE_CHANNELS];
+        for (size_t at = 0; at < count && !hush; at += BLOCK_FRAMES) {
+            size_t frames = count - at < BLOCK_FRAMES ? count - at : BLOCK_FRAMES, sent = 0;
+            int sum = 0;
+            for (size_t i = 0; i < frames; i++) {
+                int16_t sample = samples[at + i];
+                sum += sample < 0 ? -sample : sample;
+                stereo[2 * i] = stereo[2 * i + 1] = sample;
+            }
+            float loud = (float)(sum / (int)frames) / 4000;
+            level = loud > 1 ? 1 : loud;
+            if (bsp_audio_voice_write(stereo, frames * 4, &sent, 1000) != ESP_OK) break;
+        }
+        if (!hush) vTaskDelay(pdMS_TO_TICKS(150));   // let the last samples leave the buffers
+        level = 0;
+        bsp_audio_voice_close();
+        gpio_set_level(BSP_AUDIO_PA, 0);             // amplifier off: no hiss while quiet
+        ui_speaking(false);
+    } else {
+        ESP_LOGE(TAG, "Could not open the speaker");
+    }
+    bsp_extra_audio_session_release(BSP_EXTRA_AUDIO_OWNER_RECORDER);
+}
+
+static int16_t *take_speech(size_t *count)
+{
+    portENTER_CRITICAL(&lock);
+    int16_t *samples = speech;
+    *count = speech_count;
+    speech = NULL;
+    portEXIT_CRITICAL(&lock);
+    return samples;
 }
 
 static void audio_task(void *arg)
 {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        record();
+        if (record_pending) {
+            record_pending = false;
+            record();
+        }
+        size_t count;
+        int16_t *samples = take_speech(&count);
+        if (samples && !holding) play(samples, count);
+        free(samples);
     }
 }
 
@@ -70,13 +124,14 @@ void audio_init(void)
 {
     ready = bsp_extra_codec_init() == ESP_OK;
     if (!ready) ESP_LOGE(TAG, "Audio codec did not start");
-    xTaskCreate(audio_task, "audio", 6144, NULL, 6, &task);
+    xTaskCreate(audio_task, "audio", 8192, NULL, 6, &task);
 }
 
 void audio_start(void)
 {
     if (!task) return;
-    holding = wanted = true;
+    audio_hush();
+    holding = wanted = record_pending = true;
     xTaskNotifyGive(task);
 }
 
@@ -89,4 +144,32 @@ void audio_stop(bool send)
 {
     wanted = send;
     holding = false;
+}
+
+void audio_hush(void)
+{
+    turn++;
+    hush = true;
+}
+
+unsigned audio_turn(void)
+{
+    return turn;
+}
+
+void audio_play(int16_t *samples, size_t count, unsigned asked_at)
+{
+    if (!task || asked_at != turn) {   // the user has moved on since this was asked for
+        free(samples);
+        return;
+    }
+    size_t old_count;
+    int16_t *old = take_speech(&old_count);
+    free(old);
+    hush = false;
+    portENTER_CRITICAL(&lock);
+    speech = samples;
+    speech_count = count;
+    portEXIT_CRITICAL(&lock);
+    xTaskNotifyGive(task);
 }

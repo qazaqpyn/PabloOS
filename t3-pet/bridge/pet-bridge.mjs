@@ -5,8 +5,8 @@
 import { createServer } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
-import { homedir, networkInterfaces } from 'node:os';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, realpathSync } from 'node:fs';
+import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,6 +16,9 @@ const HEADER_FILE = process.env.PET_HEADER || join(HERE, '..', 'firmware', 'main
 const DEFAULT_PROJECT = resolve(HERE, '..', '..', 'pet-home');
 
 const MAX_AUDIO_BYTES = 16000 * 2 * 30; // 30 s of 16 kHz mono PCM16
+const MAX_SPEECH_BYTES = 16000 * 2 * 60; // Pablo speaks at most a minute
+const DEFAULT_MODEL = 'claude-haiku-5-5'; // quick answers for short chats
+const SAY_BIN = process.env.SAY_BIN || '/usr/bin/say';
 const MAX_TEXT_CHARS = 1000;
 const MAX_REPLY_CHARS = 1800;
 const FIRST_MESSAGE_HINT =
@@ -37,9 +40,22 @@ function loadConfig() {
   };
 }
 
-function saveConfig(config) {
+function writeConfig(data) {
   mkdirSync(dirname(CONFIG_FILE), { recursive: true });
-  writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+  writeFileSync(CONFIG_FILE, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+}
+
+/** The voice in the file, which the "voice" command may change while the bridge runs. */
+function savedVoice() {
+  try {
+    return JSON.parse(readFileSync(CONFIG_FILE, 'utf8')).voice;
+  } catch {
+    return undefined;
+  }
+}
+
+function saveConfig(config) {
+  writeConfig({ ...config, voice: savedVoice() ?? config.voice });
 }
 
 // ---------- the t3 command ----------
@@ -267,6 +283,41 @@ async function transcribe(pcm) {
   return forScreen(text, MAX_TEXT_CHARS);
 }
 
+// ---------- spoken replies ----------
+
+/** The samples inside a WAV file: macOS adds padding chunks, so walk through them. */
+function wavSamples(file) {
+  let at = 12;
+  while (at + 8 <= file.length) {
+    const size = file.readUInt32LE(at + 4);
+    if (file.toString('ascii', at, at + 4) === 'data') return file.subarray(at + 8, at + 8 + size);
+    at += 8 + size + (size % 2);
+  }
+  throw new Error('No sound in the file.');
+}
+
+/** Text to 16 kHz mono PCM16 with the Mac's own voice. */
+export async function speak(text) {
+  const dir = mkdtempSync(join(tmpdir(), 'pablo-'));
+  const file = join(dir, 'say.wav');
+  const run = (voice) =>
+    new Promise((done, fail) => {
+      const args = ['-o', file, '--data-format=LEI16@16000', '-f', '-'];
+      const child = spawn(SAY_BIN, voice ? ['-v', voice, ...args] : args, { stdio: ['pipe', 'ignore', 'ignore'] });
+      child.on('error', fail);
+      child.on('close', (code) => (code === 0 ? done() : fail(new Error('The Mac could not speak.'))));
+      child.stdin.on('error', () => {});
+      child.stdin.end(text);
+    });
+  try {
+    // If the chosen voice is not installed, use the Mac's default one.
+    await run(savedVoice() ?? 'Daniel').catch(() => run(null));
+    return wavSamples(readFileSync(file)).subarray(0, MAX_SPEECH_BYTES);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // ---------- HTTP server for the pet ----------
 
 class HttpError extends Error {
@@ -306,6 +357,10 @@ async function readJson(req) {
 async function route(req) {
   const path = req.url.split('?')[0];
   if (req.method === 'GET' && path === '/v1/state') return chat;
+  if (req.method === 'GET' && path === '/v1/speech') {
+    if (chat.state === 'thinking' || !chat.reply) throw new HttpError(404, 'Nothing to say.');
+    return speak(chat.reply);
+  }
   if (req.method === 'GET' && path === '/v1/threads') return { threads: await listThreads() };
   if (req.method === 'POST' && path === '/v1/thread') {
     await selectThread((await readJson(req)).id);
@@ -335,13 +390,14 @@ const server = createServer(async (req, res) => {
     body = { error: forScreen(error.message, 200) };
     if (status >= 500) console.error(`${req.method} ${req.url}: ${error.message}`);
   }
-  const json = JSON.stringify(body);
+  const sound = Buffer.isBuffer(body);
+  const data = sound ? body : Buffer.from(JSON.stringify(body));
   res.writeHead(status, {
-    'content-type': 'application/json',
-    'content-length': Buffer.byteLength(json),
+    'content-type': sound ? 'application/octet-stream' : 'application/json',
+    'content-length': data.length,
     connection: 'close',
   });
-  res.end(json);
+  res.end(data);
 });
 
 // ---------- setup ----------
@@ -412,7 +468,10 @@ async function setup(args) {
     config.project = project;
   }
   config.provider = option('--provider') ?? config.provider ?? 'claudeAgent';
-  config.model = option('--model') ?? defaultModel(config.provider) ?? config.model;
+  config.model =
+    option('--model') ??
+    config.model ??
+    (config.provider === 'claudeAgent' ? DEFAULT_MODEL : defaultModel(config.provider));
   mkdirSync(config.project, { recursive: true });
   config.project = realpathSync(config.project);
   // The default folder sits inside the PabloOS repository. Give it its own, so that
@@ -434,12 +493,40 @@ async function setup(args) {
   else console.log(`T3 Code said: ${t3Error(added)}`);
 }
 
+// ---------- choosing a voice ----------
+
+/** `voice` lists the Mac's English voices; `voice <name>` picks one and lets you hear it. */
+function voiceCommand(name) {
+  const voices = run(SAY_BIN, ['-v', '?'])
+    .split('\n')
+    .map((line) => line.match(/^(.+?)\s+([a-z]{2}_[A-Z0-9]+)\s+#/))
+    .filter(Boolean)
+    .map(([, voice, language]) => ({ voice, language }));
+  if (!name) {
+    console.log(`Current voice: ${savedVoice() ?? 'Daniel'}\n\nEnglish voices on this Mac:`);
+    for (const v of voices.filter((v) => v.language.startsWith('en'))) console.log(`  ${v.voice}  (${v.language})`);
+    console.log('\nPick one:  node pet-bridge.mjs voice Samantha');
+    return;
+  }
+  const found = voices.find((v) => v.voice.toLowerCase() === name.toLowerCase());
+  if (!found) {
+    console.log(`No voice called "${name}". Run "voice" alone to see the list.`);
+    process.exitCode = 1;
+    return;
+  }
+  writeConfig({ ...config, voice: found.voice });
+  console.log(`Pablo now speaks as ${found.voice}.`);
+  run(SAY_BIN, ['-v', found.voice, 'Hello, I am Pablo.']);
+}
+
 // ---------- start ----------
 
 const isMain = process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   if (process.argv[2] === 'setup') {
     await setup(process.argv.slice(3));
+  } else if (process.argv[2] === 'voice') {
+    voiceCommand(process.argv.slice(3).join(' '));
   } else {
     saveConfig(config);
     server.listen(config.port, '0.0.0.0', async () => {

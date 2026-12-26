@@ -18,6 +18,7 @@ void ui_status(const char *text);
 void ui_chat(pet_mood_t mood, const char *text);
 void ui_mood(pet_mood_t mood);
 void ui_confirm(const char *transcript);
+void ui_speaking(bool speaking);   // the speaker started or stopped
 void ui_login_qr(const char *url);      // NULL closes it
 void ui_tailscale(bool on, const char *detail);
 void ui_wifi_list(const char ssids[][33], const bool *saved, const bool *home, int count);
@@ -34,9 +35,14 @@ void net_join_wifi(const char *ssid, const char *password);
 void net_toggle_home(const char *ssid);
 void net_load_threads(void);
 void net_select_thread(const char *id);                // "" starts a new chat
+void net_set_speak(bool on);      // read replies aloud? Turning on reads the latest one.
+bool net_speak_enabled(void);
 
 // ---- audio.c ----
 void audio_init(void);
-void audio_start(void);      // begin recording (finger down)
-void audio_stop(bool send);  // finger up
+void audio_start(void);      // begin recording (finger or BOOT button down); stops any speech
+void audio_stop(bool send);  // release; send == false throws the recording away
+void audio_hush(void);       // stop speaking
+unsigned audio_turn(void);   // changes whenever the user talks or hushes
+void audio_play(int16_t *samples, size_t count, unsigned turn);   // takes ownership
 float audio_level(void);     // how loud it is right now, 0..1
