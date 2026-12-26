@@ -6,7 +6,7 @@ small bridge program on your Mac over home Wi-Fi, or over Tailscale when you are
 
 ![Pablo's screens, drawn by the simulator](t3-pet/docs/screens.png)
 
-> **Version 0.2.0.** Runs on the real board: screen, Wi-Fi, voice chat, spoken replies and the
+> **Version 0.3.0.** Runs on the real board: screen, Wi-Fi, voice chat, spoken replies and the
 > BOOT button work. Tailscale is not tested yet. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Where to look

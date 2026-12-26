@@ -3,6 +3,7 @@
 // It uses T3 Code's own `t3` command for chats and its /api/voice API for speech-to-text.
 // No dependencies; needs Node 18+.
 import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, realpathSync } from 'node:fs';
@@ -19,6 +20,9 @@ const MAX_AUDIO_BYTES = 16000 * 2 * 30; // 30 s of 16 kHz mono PCM16
 const MAX_SPEECH_BYTES = 16000 * 2 * 60; // Pablo speaks at most a minute
 const DEFAULT_MODEL = 'claude-haiku-5-5'; // quick answers for short chats
 const SAY_BIN = process.env.SAY_BIN || '/usr/bin/say';
+const VOICE_DIR = process.env.PET_VOICE_DIR || resolve(HERE, '..', '..', 'tools', 'voice');
+const GEORGE = 'George'; // Kokoro's British male voice, the default once installed
+const GEORGE_TIMEOUT_MS = 25_000; // the board gives up after 30 s
 const MAX_TEXT_CHARS = 1000;
 const MAX_REPLY_CHARS = 1800;
 const FIRST_MESSAGE_HINT =
@@ -197,16 +201,21 @@ async function selectThread(id) {
 
 let session = null; // { token, sessionId, origin }
 
-async function t3Origin() {
-  const result = await t3(['mcp', 'url']);
-  const url = result.out.match(/https?:\/\/[^\s"]+/)?.[0];
-  if (result.code !== 0 || !url) throw new HttpError(502, t3Error(result));
-  return new URL(url).origin;
+/** T3 Code's address on this Mac, from the file its server keeps while it runs. */
+function t3Origin() {
+  const home = process.env.T3CODE_HOME || join(homedir(), '.t3');
+  let port;
+  try {
+    port = JSON.parse(readFileSync(join(home, 'userdata', 'server-runtime.json'), 'utf8')).port;
+  } catch {}
+  if (!Number.isInteger(port)) throw new HttpError(502, 'Open T3 Code on your Mac.');
+  // Always this Mac: `t3 mcp url` can give T3's internet relay, and recordings must not go there.
+  return `http://127.0.0.1:${port}`;
 }
 
 async function t3Session() {
   if (session) return session;
-  const origin = await t3Origin();
+  const origin = t3Origin();
   const result = await t3([
     'auth', 'session', 'issue',
     '--scope', 'orchestration:read', '--scope', 'orchestration:operate',
@@ -296,23 +305,83 @@ function wavSamples(file) {
   throw new Error('No sound in the file.');
 }
 
-/** Text to 16 kHz mono PCM16 with the Mac's own voice. */
-export async function speak(text) {
-  const dir = mkdtempSync(join(tmpdir(), 'pablo-'));
-  const file = join(dir, 'say.wav');
-  const run = (voice) =>
+// George runs beside the bridge (george.py) and stays loaded. He ends when the bridge does.
+let george = null; // { child, ready, next }
+
+const georgeInstalled = () =>
+  ['venv/bin/python', 'kokoro-v1.0.onnx', 'voices-v1.0.bin'].every((f) => existsSync(join(VOICE_DIR, f)));
+
+function startGeorge() {
+  if (george) return george;
+  const child = spawn(join(VOICE_DIR, 'venv/bin/python'), ['-I', join(HERE, 'george.py'), VOICE_DIR], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const waiting = [];
+  const next = () => new Promise((done, fail) => waiting.push({ done, fail }));
+  const self = { child, next };
+  let complaints = '';
+  child.stderr.on('data', (d) => (complaints = (complaints + d).slice(-500)));
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    const request = waiting.shift();
+    if (line === 'ready' || line === 'ok') request?.done();
+    else request?.fail(new Error(line));
+  });
+  const gone = () => {
+    if (george === self) george = null;
+    const why = complaints.trim().split('\n').at(-1) || 'He stopped.';
+    for (const request of waiting.splice(0)) request.fail(new Error(why));
+  };
+  child.on('error', gone);
+  child.on('close', gone);
+  child.stdin.on('error', () => {});
+  self.ready = next();
+  self.ready.catch(() => {});
+  george = self;
+  return self;
+}
+
+async function georgeSpeak(text, file) {
+  const helper = startGeorge();
+  const timer = setTimeout(() => helper.child.kill(), GEORGE_TIMEOUT_MS);
+  try {
+    await helper.ready;
+    const done = helper.next();
+    helper.child.stdin.write(JSON.stringify({ text, out: file }) + '\n');
+    await done;
+    return readFileSync(file).subarray(0, MAX_SPEECH_BYTES);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function macSpeak(text, voice, file) {
+  const run = (name) =>
     new Promise((done, fail) => {
       const args = ['-o', file, '--data-format=LEI16@16000', '-f', '-'];
-      const child = spawn(SAY_BIN, voice ? ['-v', voice, ...args] : args, { stdio: ['pipe', 'ignore', 'ignore'] });
+      const child = spawn(SAY_BIN, name ? ['-v', name, ...args] : args, { stdio: ['pipe', 'ignore', 'ignore'] });
       child.on('error', fail);
       child.on('close', (code) => (code === 0 ? done() : fail(new Error('The Mac could not speak.'))));
       child.stdin.on('error', () => {});
       child.stdin.end(text);
     });
+  // If the chosen voice is not installed, use the Mac's default one.
+  await run(voice).catch(() => run(null));
+  return wavSamples(readFileSync(file)).subarray(0, MAX_SPEECH_BYTES);
+}
+
+/** Text to 16 kHz mono PCM16: George, or the Mac's own voice if chosen or if he can't. */
+export async function speak(text) {
+  const dir = mkdtempSync(join(tmpdir(), 'pablo-'));
+  const voice = savedVoice() ?? GEORGE;
   try {
-    // If the chosen voice is not installed, use the Mac's default one.
-    await run(savedVoice() ?? 'Daniel').catch(() => run(null));
-    return wavSamples(readFileSync(file)).subarray(0, MAX_SPEECH_BYTES);
+    if (voice === GEORGE && georgeInstalled()) {
+      try {
+        return await georgeSpeak(text, join(dir, 'george.pcm'));
+      } catch (error) {
+        console.error(`George: ${error.message} Using the Mac voice instead.`);
+      }
+    }
+    return await macSpeak(text, voice === GEORGE ? 'Daniel' : voice, join(dir, 'say.wav'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -495,17 +564,30 @@ async function setup(args) {
 
 // ---------- choosing a voice ----------
 
-/** `voice` lists the Mac's English voices; `voice <name>` picks one and lets you hear it. */
-function voiceCommand(name) {
+/** `voice` lists the voices; `voice <name>` picks one and lets you hear it. */
+async function voiceCommand(name) {
   const voices = run(SAY_BIN, ['-v', '?'])
     .split('\n')
     .map((line) => line.match(/^(.+?)\s+([a-z]{2}_[A-Z0-9]+)\s+#/))
     .filter(Boolean)
     .map(([, voice, language]) => ({ voice, language }));
   if (!name) {
-    console.log(`Current voice: ${savedVoice() ?? 'Daniel'}\n\nEnglish voices on this Mac:`);
+    console.log(`Current voice: ${savedVoice() ?? GEORGE}\n`);
+    console.log(`  ${GEORGE}  (British, Kokoro, ${georgeInstalled() ? 'installed' : 'run install-voice.sh first'})`);
+    console.log('\nEnglish voices on this Mac:');
     for (const v of voices.filter((v) => v.language.startsWith('en'))) console.log(`  ${v.voice}  (${v.language})`);
     console.log('\nPick one:  node pet-bridge.mjs voice Samantha');
+    return;
+  }
+  if (name.toLowerCase() === GEORGE.toLowerCase()) {
+    if (!georgeInstalled()) {
+      console.log('George is not installed. Run t3-pet/bridge/install-voice.sh first.');
+      process.exitCode = 1;
+      return;
+    }
+    writeConfig({ ...config, voice: GEORGE });
+    console.log('Pablo now speaks as George.');
+    await hear('Hello, I am Pablo.');
     return;
   }
   const found = voices.find((v) => v.voice.toLowerCase() === name.toLowerCase());
@@ -519,6 +601,23 @@ function voiceCommand(name) {
   run(SAY_BIN, ['-v', found.voice, 'Hello, I am Pablo.']);
 }
 
+/** Play a sentence on the Mac in the chosen voice. */
+async function hear(text) {
+  const sound = await speak(text);
+  george?.child.kill();
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + sound.length, 4);
+  header.write('WAVEfmt ', 8);
+  [16, 0x00010001, 16000, 32000, 0x00100002].forEach((v, i) => header.writeUInt32LE(v, 16 + 4 * i));
+  header.write('data', 36);
+  header.writeUInt32LE(sound.length, 40);
+  const dir = mkdtempSync(join(tmpdir(), 'pablo-'));
+  writeFileSync(join(dir, 'hear.wav'), Buffer.concat([header, sound]));
+  run('/usr/bin/afplay', [join(dir, 'hear.wav')]);
+  rmSync(dir, { recursive: true, force: true });
+}
+
 // ---------- start ----------
 
 const isMain = process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -526,7 +625,7 @@ if (isMain) {
   if (process.argv[2] === 'setup') {
     await setup(process.argv.slice(3));
   } else if (process.argv[2] === 'voice') {
-    voiceCommand(process.argv.slice(3).join(' '));
+    await voiceCommand(process.argv.slice(3).join(' '));
   } else {
     saveConfig(config);
     server.listen(config.port, '0.0.0.0', async () => {
@@ -538,12 +637,23 @@ if (isMain) {
       } catch (error) {
         console.log(`Voice: ${error.message}`);
       }
+      const voice = savedVoice() ?? GEORGE;
+      if (voice !== GEORGE) console.log(`Speaking: ${voice}.`);
+      else if (!georgeInstalled()) console.log('Speaking: Daniel. For George, run t3-pet/bridge/install-voice.sh');
+      else {
+        startGeorge().ready.then(
+          () => console.log('Speaking: George.'),
+          (error) => console.log(`George did not start (${error.message}). Using the Mac voice.`),
+        );
+      }
     });
     const stop = async () => {
+      george?.child.kill();
       if (session?.sessionId) await t3(['auth', 'session', 'revoke', session.sessionId]);
       process.exit(0);
     };
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
+    process.on('SIGHUP', stop); // the Terminal window was closed
   }
 }

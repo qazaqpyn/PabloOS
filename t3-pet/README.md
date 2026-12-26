@@ -59,8 +59,11 @@ Keep Tailscale on while you run it, or the Tailscale address is left empty.
 
 ### 3. Start the bridge and leave it running
 ```bash
-node t3-pet/bridge/pet-bridge.mjs
+caffeinate -s node t3-pet/bridge/pet-bridge.mjs
 ```
+`caffeinate` keeps the Mac awake while the bridge runs: see
+[Keeping the Mac awake](#keeping-the-mac-awake).
+
 macOS may ask whether `node` can accept incoming connections: choose **Allow** (your firewall is
 on). Look for `Voice: ready.` Stop it with Ctrl+C.
 
@@ -126,10 +129,57 @@ bring it back. It is put away by itself after 45 seconds when nothing is waiting
 
 Your Mac must be awake, with T3 Code open and the bridge running.
 
-## Changing Pablo's voice
+## Keeping the Mac awake
 
-The voice comes from your Mac. See the list, then pick one; you hear it on the Mac and Pablo uses
-it from his next reply.
+A sleeping Mac cannot answer Pablo. `caffeinate` is a small tool built into macOS that stops the
+Mac from falling asleep.
+
+```bash
+caffeinate -s node t3-pet/bridge/pet-bridge.mjs
+```
+
+The command has two parts: `caffeinate -s` asks macOS not to sleep, and the rest is the program it
+runs. The request lasts only as long as that program. Stop the bridge (Ctrl+C) and the Mac sleeps
+as before. No setting is changed.
+
+| Situation | While the bridge runs |
+|---|---|
+| Plugged in, screen off | The Mac stays awake and Pablo works. |
+| On battery | `-s` does nothing: the Mac sleeps as usual. |
+| Laptop lid closed | The Mac normally still sleeps. |
+| Screen | Still turns off and locks as usual. |
+
+| Option | Effect |
+|---|---|
+| `-s` | No sleep, only while plugged in (recommended). |
+| `-i` | No idle sleep, on battery too, which drains it. |
+| `-d` | Also keeps the screen on. |
+
+To check that it is working, while the bridge runs:
+
+```bash
+pmset -g assertions | grep caffeinate
+```
+
+To see how soon your Mac sleeps: `pmset -g custom` (`sleep` is in minutes).
+
+## Pablo's voice
+
+Pablo speaks as **George**, a British male voice from
+[Kokoro](https://github.com/thewh1teagle/kokoro-onnx), which runs on your Mac: free, offline, and
+replies are not sent to a voice company. Install it once (needs `python3.11`, about 620 MB in
+`tools/voice`):
+
+```bash
+./t3-pet/bridge/install-voice.sh
+```
+
+Then start the bridge as usual. George starts with it, prints `Speaking: George.`, and stops with
+it. He uses about 700 MB of memory while the bridge runs. On an M1 MacBook Air a 9-second reply
+took under 3 seconds to make.
+
+Without George, or if he fails, Pablo uses the Mac's voice Daniel. To use a Mac voice on purpose,
+or to switch back:
 
 ```bash
 node t3-pet/bridge/pet-bridge.mjs voice
@@ -137,8 +187,9 @@ node t3-pet/bridge/pet-bridge.mjs voice
 ```bash
 node t3-pet/bridge/pet-bridge.mjs voice Samantha
 ```
-Better versions of the voices can be downloaded in **System Settings → Accessibility → Spoken
-Content → System voice → Manage Voices**.
+```bash
+node t3-pet/bridge/pet-bridge.mjs voice George
+```
 
 ## Safety
 
@@ -174,18 +225,19 @@ Content → System voice → Manage Voices**.
 ## How it works
 
 ### The bridge (`bridge/pet-bridge.mjs`)
-One Node file, no dependencies (Node 18 or newer). T3 Code has **no plugin system**, so this is
+One Node file (Node 18 or newer); only the optional George voice needs more. T3 Code has **no plugin system**, so this is
 the "plugin".
 
 - **Chat:** runs `t3 thread start|send <…> - --wait --json`, with the message on stdin.
   The first message of a new chat gets a hint to answer briefly in plain English.
-- **Voice:** gets the server address from `t3 mcp url`, issues a token with
+- **Voice:** reads the local port from `~/.t3/userdata/server-runtime.json` (so recordings stay
+  on the Mac), issues a token with
   `t3 auth session issue` (7 days, revoked on Ctrl+C), then calls
   `GET /api/voice/status` and `POST /api/voice/transcribe`.
   The body is `[uint32 LE: options length | 0x80000000][options JSON][16 kHz mono PCM16]`.
   This is T3 Code's **internal** API (read from version 0.1.17), so an update could break it.
-- **Speech:** `say` on the Mac, voice Daniel ([change it](#changing-pablos-voice)), at most
-  one minute. A speaker must be connected to the board.
+- **Speech:** George, kept loaded by `bridge/george.py`, or `say` on the Mac
+  ([Pablo's voice](#pablos-voice)), at most one minute. A speaker must be connected to the board.
 - **Screen text:** replies are stripped of markdown, turned into plain ASCII and cut at 1800
   characters.
 
@@ -201,7 +253,8 @@ API for the pet (every request needs the header `X-Pet-Token`):
 | `GET /v1/speech` | | the latest reply as raw 16 kHz mono PCM16; `404` if there is none |
 
 `bridge/config.json` (created for you): `port`, `project`, `threadId`, `provider`, `model`,
-`token`. Environment variables for testing: `T3_BIN`, `T3CODE_HOME`, `PET_CONFIG`, `PET_HEADER`.
+`token`. Environment variables for testing: `T3_BIN`, `T3CODE_HOME`, `PET_CONFIG`, `PET_HEADER`,
+`PET_VOICE_DIR`, `SAY_BIN`.
 
 ### The firmware (`firmware/`)
 
@@ -228,7 +281,7 @@ QR code. With the switch off it is stopped completely.
 ```
 ai/esp32/
   env.sh            loads the build tools (source it before using idf.py)
-  tools/            ESP-IDF, compiler, caches (4.8 GB)
+  tools/            ESP-IDF, compiler, caches (4.8 GB), George (voice/)
   vendor/           Waveshare examples and MicroLink, as downloaded (414 MB)
   pet-home/         created by setup: the pet's default T3 project
   t3-pet/

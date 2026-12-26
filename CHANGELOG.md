@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 (26 December 2026)
+
+- Pablo speaks as George, a more human voice (Kokoro) that runs on the Mac and starts and stops
+  with the bridge. Install with `t3-pet/bridge/install-voice.sh`.
+- Recordings go straight to T3 Code on the Mac, not through T3's internet relay.
+
 ## 0.2.0 (26 December 2026)
 
 - Spoken replies through the speaker, with an on/off button on the screen.
