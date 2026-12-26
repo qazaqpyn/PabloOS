@@ -29,7 +29,7 @@
 
 typedef enum {
     P_HOME, P_LISTEN, P_CONFIRM, P_THINK, P_REPLY, P_ASK, P_CHATS, P_SETTINGS, P_WIFI, P_NETWORK,
-    P_VOLUME, P_SCREEN, P_TIME, P_ABOUT, P_QUICK, P_SAY, P_KEYBOARD, P_QR, P_REST
+    P_VOLUME, P_SCREEN, P_TIME, P_ABOUT, P_QUICK, P_SAY, P_KEYBOARD, P_QR, P_REST, P_OFF
 } page_t;
 
 static page_t page = P_HOME;
@@ -48,6 +48,7 @@ static char ts_detail[48] = "Off";
 static char reply_text[2000], question_text[2000], note_text[240], transcript[1100], busy_text[64];
 static pet_mood_t note_mood;
 static bool unread_reply, unread_question, want_reply;
+static bool unread_confirm, unread_qr;   // arrived while the screen was off
 static int battery = -1;
 static int clock_at_sync = -1;
 static uint32_t clock_synced;
@@ -371,7 +372,9 @@ static void send(const char *text)
 
 static void home(void)
 {
-    if (unread_question) show(P_ASK);
+    if (unread_qr) show(P_QR);
+    else if (unread_confirm) show(P_CONFIRM);
+    else if (unread_question) show(P_ASK);
     else if (unread_reply) show(P_REPLY);
     else show(P_HOME);
 }
@@ -416,6 +419,7 @@ static void on_send_transcript(lv_event_t *e) { send(transcript); }
 
 static void build_confirm(void)
 {
+    unread_confirm = false;
     words(root, 34, 200, "Send this?", F_TEXT, MUTED);
     reading(70, 270, 150, transcript, F_LARGE);
     ring(0, 224, 180, 136, 118, 276, 54, I_X, 24, "Cancel", true, on_back, 0);
@@ -984,6 +988,7 @@ static void open_keyboard(const char *ssid)
 
 static void build_qr(void)
 {
+    unread_qr = false;
     words(root, 34, 220, "Scan to add Pablo", F_TEXT, MUTED);
     lv_obj_t *card = plain(root, 68, 64, 224, 224);
     lv_obj_set_style_bg_color(card, lv_color_white(), 0);
@@ -1013,11 +1018,19 @@ static void clock_text(char *out, size_t size)
 
 static void wake(void)
 {
-    if (page != P_REST) return;
+    if (page != P_REST && page != P_OFF) return;
+    bool to_reading = page == P_REST && (before_rest == P_REPLY || before_rest == P_ASK);
     lv_display_trigger_activity(NULL);
     bsp_display_brightness_set(prefs.brightness);
-    if (before_rest == P_REPLY || before_rest == P_ASK) show(before_rest);
+    if (to_reading) show(before_rest);
     else home();
+}
+
+// Black and unlit until BOOT is pressed. Pablo stays connected, and can still be heard.
+static void screen_off(void)
+{
+    bsp_display_brightness_set(0);
+    show(P_OFF);
 }
 
 static void on_wake(lv_event_t *e) { wake(); }
@@ -1037,13 +1050,15 @@ static void build_rest(void)
 
 // ---------------------------------------------------------------- moving between pages
 
+static void build_off(void) {}     // nothing to draw, nothing to touch
+
 static void (*const BUILD[])(void) = {
     [P_HOME] = build_home,       [P_LISTEN] = build_listen,     [P_CONFIRM] = build_confirm,
     [P_THINK] = build_think,     [P_REPLY] = build_reply,       [P_ASK] = build_ask,
     [P_CHATS] = build_chats,     [P_SETTINGS] = build_settings, [P_WIFI] = build_wifi,
     [P_NETWORK] = build_network, [P_VOLUME] = build_volume,     [P_SCREEN] = build_screen,
     [P_TIME] = build_time,       [P_ABOUT] = build_about,     [P_QUICK] = build_quick,       [P_SAY] = build_say,
-    [P_KEYBOARD] = build_keyboard, [P_QR] = build_qr,           [P_REST] = build_rest,
+    [P_KEYBOARD] = build_keyboard, [P_QR] = build_qr,           [P_REST] = build_rest,     [P_OFF] = build_off,
 };
 
 static void show(page_t which)
@@ -1057,7 +1072,7 @@ static void show(page_t which)
     hour_label = minute_label = mac_label = NULL;
     if (which != page) {
         static const char *const NAMES[] = {"home", "listen", "confirm", "think", "reply", "ask", "chats", "settings",
-            "wifi", "network", "volume", "screen", "time", "about", "quick", "say", "keyboard", "qr", "rest"};
+            "wifi", "network", "volume", "screen", "time", "about", "quick", "say", "keyboard", "qr", "rest", "off"};
         ESP_LOGI("ui", "screen: %s (last touch %u s ago)", NAMES[which],
                  (unsigned)(lv_display_get_inactive_time(NULL) / 1000));
     }
@@ -1096,7 +1111,8 @@ static void go_back(void)
         if (join_ssid[0]) show(P_WIFI);
         else show(P_SAY);
         break;
-    case P_REST:    wake(); break;
+    case P_REST:
+    case P_OFF:     wake(); break;
     default:        home(); break;
     }
 }
@@ -1107,6 +1123,7 @@ static void on_gesture(lv_event_t *e)
     if (!finger) return;
     lv_dir_t dir = lv_indev_get_gesture_dir(finger);
     lv_indev_wait_release(finger);      // a swipe is never also a tap
+    if (page == P_OFF) return;          // only BOOT wakes a dark screen
     if (page == P_REST) wake();
     else if (dir == LV_DIR_RIGHT) go_back();
     else if (page == P_HOME && dir == LV_DIR_BOTTOM) show(P_QUICK);
@@ -1196,7 +1213,7 @@ static void rest_when_idle(void)
 {
     static const uint32_t AFTER[] = {30000, 60000, 300000, 0};
     uint32_t after = AFTER[prefs.rest % 4];
-    if (!after || speaking || page == P_REST || page == P_LISTEN || page == P_THINK || page == P_CONFIRM ||
+    if (!after || speaking || page == P_REST || page == P_OFF || page == P_LISTEN || page == P_THINK || page == P_CONFIRM ||
         page == P_KEYBOARD || page == P_QR) {
         return;
     }
@@ -1241,6 +1258,7 @@ static void animate(lv_timer_t *timer)
         if (page == P_REST && period < 100) period = 100;
     } else {
         lv_obj_add_flag(orb, LV_OBJ_FLAG_HIDDEN);
+        if (page == P_OFF) period = 100;
     }
     lv_timer_set_period(timer, period);
     was_drawing = drawing;
@@ -1257,6 +1275,7 @@ static void build_orb(lv_obj_t *screen)
 }
 
 // ---------------------------------------------------------------- the BOOT button: tap = back, hold = talk
+// On the first screen there is nothing to go back to, so there a tap turns the screen off.
 
 #define HOLD_MS 500
 
@@ -1279,7 +1298,7 @@ static void boot_poll(lv_timer_t *timer)
     } else if (down && !listening && lv_tick_elaps(since) >= HOLD_MS) {
         listening = true;
         ESP_LOGI("boot", "hold: listening");
-        if (page == P_REST) wake();
+        wake();                         // from resting or a dark screen
         if (recording) {
             note_text[0] = 0;
             held = true;
@@ -1292,7 +1311,11 @@ static void boot_poll(lv_timer_t *timer)
         if (!listening) {
             ESP_LOGI("boot", "tap: back");
             // If he was talking, the press only meant "be quiet".
-            if (!was_speaking || page != P_HOME) go_back();
+            if (page == P_HOME && !note_text[0]) {
+                if (!was_speaking) screen_off();
+            } else if (!was_speaking || page != P_HOME) {
+                go_back();
+            }
         } else if (recording && page == P_LISTEN) {
             snprintf(busy_text, sizeof(busy_text), "Turning your voice into text...");
             show(P_THINK);
@@ -1440,7 +1463,8 @@ void ui_confirm(const char *text)
     set_mood(PET_ASK);
     note_text[0] = 0;
     news();
-    show(P_CONFIRM);
+    if (page == P_OFF) unread_confirm = true;
+    else show(P_CONFIRM);
     bsp_display_unlock();
 }
 
@@ -1474,11 +1498,13 @@ void ui_login_qr(const char *url)
 {
     bsp_display_lock(0);
     if (!url) {
+        unread_qr = false;
         if (page == P_QR) show(P_SETTINGS);
     } else {
         snprintf(qr_url, sizeof(qr_url), "%s", url);
         news();
-        show(P_QR);
+        if (page == P_OFF) unread_qr = true;
+        else show(P_QR);
     }
     bsp_display_unlock();
 }

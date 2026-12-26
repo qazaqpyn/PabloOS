@@ -6,7 +6,7 @@ small bridge program on your Mac over home Wi-Fi, or over Tailscale when you are
 
 ![Pablo's screens, drawn by the simulator](t3-pet/docs/screens.png)
 
-> **Version 0.4.1, PabloOS 2.** The redesigned screens pass the simulator, and they work on the
+> **Version 0.4.2, PabloOS 2.** The redesigned screens pass the simulator, and they work on the
 > real board. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Where to look

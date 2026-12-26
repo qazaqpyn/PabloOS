@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PABLO_VERSION    "0.4.1"
+#define PABLO_VERSION    "0.4.2"
 #define MAX_SAVED_NETS   5
 #define MAX_SCAN         24
 #define CHAT_PAGE        8      // chats per request; the bridge sends this many

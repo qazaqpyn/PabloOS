@@ -231,6 +231,26 @@ int main(void){
     if(!find(lv_screen_active(),"Let go when done")){ failures++; puts("FAIL no Listening screen from rest"); }
     boot=false; run(400); expect("letting go sends","audio_stop 1");
 
+    /* screen off: a BOOT tap on the first screen */
+    ui_clear(); run(300); swipe_right(); run(300);
+    tap(112,296); run(200); press(100);
+    if(bright==0){ failures++; puts("FAIL a tap in settings turned the screen off"); }
+    if(!find(lv_screen_active(),"Tap me to talk")){ failures++; puts("FAIL a tap in settings did not go back"); }
+    press(100); if(bright!=0){ failures++; printf("FAIL tap on the first screen leaves it lit (%d)\n",bright); }
+    calls[0]=0; tap(180,164); swipe(180,110,180,290); tap(112,296); expect("touches do nothing while off","");
+    run(61000); if(bright!=0 || find(lv_screen_active(),"Tap to wake")){ failures++; puts("FAIL off turned into resting"); }
+    ui_reply("News while the screen was off.",true); run(900);
+    if(bright!=0){ failures++; puts("FAIL a reply lit the screen"); }
+    press(100); if(bright!=prefs.brightness){ failures++; printf("FAIL tap does not wake (%d)\n",bright); }
+    if(!find(lv_screen_active(),"News while the screen was off.")){ failures++; puts("FAIL the reply is not shown on waking"); }
+    swipe_right(); run(300); press(100); ui_confirm("Run the tests."); run(500);
+    if(bright!=0){ failures++; puts("FAIL the check-words screen lit up"); }
+    press(100); if(!find(lv_screen_active(),"Send this?")){ failures++; puts("FAIL the check-words screen is lost"); }
+    swipe_right(); run(300); press(100); calls[0]=0;
+    boot=true; run(900); expect("holding BOOT talks from a dark screen","audio_start 0");
+    if(bright!=prefs.brightness || !find(lv_screen_active(),"Let go when done")){ failures++; puts("FAIL holding did not wake"); }
+    boot=false; run(400);
+
     printf(failures?"%d FAILURES\n":"all checks passed\n",failures);
     return failures!=0;
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.2 (26 December 2026)
+
+- A tap of BOOT on the first screen turns the screen off; another tap turns it back on.
+- Pablo no longer has full access. He reads; writing, shell commands and T3 Code's tools wait
+  for your OK in T3 Code, and he brings the answer once you decide. Run `setup` again.
+- `setup --read <folder>` adds a folder he may read, such as your notes.
+
 ## 0.4.1 (26 December 2026)
 
 - The resting screen keeps the time on the board's clock chip, so it shows without the Mac.

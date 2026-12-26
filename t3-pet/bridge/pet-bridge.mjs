@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, realpathSync, statSync, renameSync } from 'node:fs';
 import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -129,6 +129,76 @@ export function forScreen(text, limit = MAX_REPLY_CHARS) {
   return plain.length > limit ? plain.slice(0, limit - 3) + '...' : plain;
 }
 
+// ---------- what Pablo may do ----------
+// Pablo may read. Writing files, shell commands and T3 Code's own tools wait for your OK in
+// T3 Code. Two things enforce it: his project is "Supervised" in T3 Code, and the rules below
+// sit in the project folder, because Supervised alone still lets some of these through.
+
+const SUPERVISED = 'approval-required';
+const ASK_RULES = ['Bash', 'Monitor', 'Edit', 'Write', 'NotebookEdit', 'mcp__t3-code'];
+const APPROVALS = ['command', 'file-read', 'file-change', 'permission', 'mcp-elicitation'];
+const NEED_OK = 'I need your OK for that. Approve or decline it in T3 Code on your Mac.';
+
+const t3Home = () => process.env.T3CODE_HOME || join(homedir(), '.t3');
+const rulesFile = () => join(config.project, '.claude', 'settings.json');
+const t3SettingsFile = () => join(t3Home(), 'userdata', 'settings.json');
+
+/** A settings file's contents; empty if there is none. A damaged one is an error, never replaced. */
+function readSettings(file) {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw new Error(`Could not read ${file}`);
+  }
+}
+
+function writeSettings(file, data) {
+  mkdirSync(dirname(file), { recursive: true });
+  const mode = existsSync(file) ? statSync(file).mode & 0o777 : 0o600;
+  writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 2) + '\n', { mode });
+  renameSync(`${file}.tmp`, file);
+}
+
+async function t3Get(path) {
+  const response = await t3Fetch(path, { headers: { 'x-t3-orchestration-protocol': '2' } });
+  if (!response.ok) throw new HttpError(502, `T3 Code did not answer (${response.status}).`);
+  return response.json();
+}
+
+async function projectId() {
+  const { projects } = await t3Get('/api/projects');
+  return projects.find((p) => !p.deletedAt && p.workspaceRoot === config.project)?.id;
+}
+
+/** Whether the chat is stopped on something only you can allow (not an ordinary question). */
+async function needsApproval(threadId) {
+  const body = await t3Get(`/api/orchestration/threads/${threadId}`);
+  const requests = (body.projection ?? body).runtimeRequests ?? [];
+  return requests.some((r) => r.status === 'pending' && APPROVALS.includes(r.kind));
+}
+
+/** Refuse to send anything unless T3 Code will ask you before Pablo changes something. */
+async function assertSupervised() {
+  const rules = readSettings(rulesFile());
+  if (rules.autoMemoryEnabled !== false || ASK_RULES.some((r) => !rules.permissions?.ask?.includes(r))) {
+    throw new Error("Pablo's safety rules are missing. Run setup again.");
+  }
+  const id = await projectId();
+  const mode = readSettings(t3SettingsFile()).projectSettingsOverrides?.[id]?.defaultRuntimeMode;
+  if (!id || mode !== SUPERVISED) throw new Error("Pablo's project is not Supervised. Run setup again.");
+  if (!config.threadId) return;
+  const thread = (await allThreads()).find((t) => t.threadId === config.threadId);
+  if (!thread) {
+    config.threadId = null; // deleted in T3 Code: start a new one
+    return;
+  }
+  if (thread.runtimeMode !== SUPERVISED) throw new Error('That chat has full access. Start a new chat.');
+  if (thread.waitingForInput && (await needsApproval(thread.threadId))) {
+    throw new Error('First approve or decline the last request in T3 Code.');
+  }
+}
+
 // ---------- chat ----------
 
 const config = loadConfig();
@@ -139,8 +209,12 @@ function update(patch) {
   chat.seq += 1;
 }
 
+let turn = 0; // goes up with each message or chat switch, ending any watch on the one before
+
 async function sendMessage(text) {
   update({ state: 'thinking', you: forScreen(text, 300), reply: '' });
+  await assertSupervised();
+  turn += 1;
   const isNew = !config.threadId;
   const args = isNew
     ? ['thread', 'start', config.project, '-', '--title', 'Pablo chat', '--wait', '--json']
@@ -159,7 +233,12 @@ async function sendMessage(text) {
   if (data?.status === 'completed') {
     update({ state: 'idle', reply: forScreen(data.reply || '(done, no text reply)') });
   } else if (data?.status === 'waiting' || result.code === 2) {
-    update({ state: 'waiting', reply: await latestAssistantText() });
+    if (await needsApproval(config.threadId)) {
+      update({ state: 'idle', reply: NEED_OK });
+      followApproval(config.threadId).catch((e) => console.error(`Watching the chat: ${e.message}`));
+    } else {
+      update({ state: 'waiting', reply: await latestAssistantText() });
+    }
   } else if (data?.delivery === 'answered') {
     update({ state: 'idle', reply: 'Answer sent.' });
   } else {
@@ -167,11 +246,40 @@ async function sendMessage(text) {
   }
 }
 
-async function latestAssistantText() {
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** After "I need your OK": watch the chat, and bring the answer back once you have decided. */
+async function followApproval(threadId) {
+  const mine = turn;
+  for (const end = Date.now() + 60 * 60_000; Date.now() < end; ) {
+    await pause(3000);
+    if (mine !== turn) return;
+    const shown = await t3(['thread', 'show', threadId, '--messages', '1', '--json']);
+    const thread = parseJson(shown.out)?.thread;
+    if (!thread || mine !== turn) continue;
+    if (thread.pendingRequestCount > 0) {
+      if (chat.state === 'thinking') update({ state: 'idle', reply: NEED_OK });
+      continue;
+    }
+    const over = ['completed', 'failed', 'cancelled', 'interrupted', 'idle'].includes(thread.status);
+    if (chat.state !== 'thinking') {
+      update({ state: 'thinking', reply: '' });
+      // The pet announces a reply only if it saw him thinking, and it looks every 4 seconds.
+      if (over) await pause(5000);
+      if (mine !== turn) return;
+    }
+    if (over) {
+      update({ state: 'idle', reply: await latestAssistantText('Done.') });
+      return;
+    }
+  }
+}
+
+async function latestAssistantText(none = 'The agent has a question. Open T3 Code to see it.') {
   const result = await t3(['thread', 'show', config.threadId, '--messages', '4', '--json']);
   const messages = parseJson(result.out)?.messages ?? [];
   const last = messages.filter((m) => m.role === 'assistant').at(-1);
-  return forScreen(last?.text || 'The agent has a question. Open T3 Code to see it.');
+  return forScreen(last?.text || none);
 }
 
 /** How long ago, short enough for a list on a small screen. */
@@ -206,6 +314,7 @@ async function listThreads(offset = 0) {
 async function selectThread(id) {
   if (chat.state === 'thinking') throw new HttpError(409, 'Wait for the reply first.');
   if (!id) {
+    turn += 1;
     config.threadId = null;
     saveConfig(config);
     update({ state: 'idle', title: 'New chat', you: '', reply: '' });
@@ -213,6 +322,7 @@ async function selectThread(id) {
   }
   const found = (await allThreads()).map(forPet).find((t) => t.id === id);
   if (!found) throw new HttpError(404, 'That chat is not in Pablo\'s project.');
+  turn += 1;
   config.threadId = id;
   saveConfig(config);
   update({ state: 'idle', title: found.title, you: '', reply: await latestAssistantText() });
@@ -240,7 +350,7 @@ async function t3Session() {
   const result = await t3([
     'auth', 'session', 'issue',
     '--scope', 'orchestration:read', '--scope', 'orchestration:operate',
-    '--ttl', '7d', '--label', 'pablo voice', '--json',
+    '--ttl', '7d', '--label', 'pablo bridge', '--json',
   ]);
   const data = parseJson(result.out);
   if (!data?.token) throw new HttpError(502, t3Error(result));
@@ -248,7 +358,7 @@ async function t3Session() {
   return session;
 }
 
-async function voiceFetch(path, init = {}) {
+async function t3Fetch(path, init = {}) {
   for (let attempt = 0; ; attempt++) {
     const { token, origin } = await t3Session();
     let response;
@@ -273,7 +383,7 @@ async function voiceFetch(path, init = {}) {
 
 /** Ready-made reason why voice can't work, or null when it can. */
 async function voiceProblem() {
-  const response = await voiceFetch('/api/voice/status');
+  const response = await t3Fetch('/api/voice/status');
   if (!response.ok) return `T3 Code voice is unavailable (${response.status}).`;
   const status = await response.json();
   if (!status.supported) return 'T3 Code voice is not supported on this Mac.';
@@ -303,7 +413,7 @@ async function transcribe(pcm) {
   if (pcm.length < 16000 || pcm.length % 2 !== 0) throw new HttpError(400, 'Recording too short.');
   const problem = await voiceProblem();
   if (problem) throw new HttpError(503, problem);
-  const response = await voiceFetch('/api/voice/transcribe', {
+  const response = await t3Fetch('/api/voice/transcribe', {
     method: 'POST',
     headers: { 'content-type': 'application/octet-stream' },
     body: speechRequest(pcm),
@@ -587,14 +697,43 @@ async function setup(args) {
       console.log('Could not run "git init" in the project folder; continuing without it.');
     }
   }
+  const readable = args.flatMap((a, i) => (a === '--read' && args[i + 1] ? [realpathSync(resolve(args[i + 1]))] : []));
+  writeRules();
   saveConfig(config);
   writeFirmwareHeader();
   console.log(`Pablo's project folder: ${config.project}`);
   console.log(`New chats use: ${config.provider} / ${config.model ?? "the project's default"}`);
-  const added = await t3(['project', 'add', config.project]);
+  const added = await t3(['project', 'add', config.project, ...readable.flatMap((f) => ['--track', f])]);
   if (added.code === 0) console.log('Added it to T3 Code.');
-  else if (/AlreadyExists|already exists/i.test(added.err + added.out)) console.log('It is already in T3 Code.');
-  else console.log(`T3 Code said: ${t3Error(added)}`);
+  else if (/AlreadyExists|already exists/i.test(added.err + added.out)) {
+    console.log('It is already in T3 Code.');
+    if (readable.length) console.log('To add --read folders, remove the project in T3 Code (deletes its chats), then run setup again.');
+  } else console.log(`T3 Code said: ${t3Error(added)}`);
+  try {
+    await supervise();
+    console.log('Pablo can read. Anything else waits for your OK in T3 Code.');
+  } catch (error) {
+    console.log(`Could not set Pablo's project to Supervised: ${error.message}`);
+    console.log('He will not answer until it is. Open T3 Code and run setup again.');
+    process.exitCode = 1;
+  }
+  if (session?.sessionId) await t3(['auth', 'session', 'revoke', session.sessionId]);
+}
+
+function writeRules() {
+  const settings = readSettings(rulesFile());
+  const ask = [...new Set([...(settings.permissions?.ask ?? []), ...ASK_RULES])];
+  writeSettings(rulesFile(), { ...settings, autoMemoryEnabled: false, permissions: { ...settings.permissions, ask } });
+}
+
+/** Make "Supervised" the mode every new chat in Pablo's project starts in. */
+async function supervise() {
+  const id = await projectId();
+  if (!id) throw new Error('the project is not in T3 Code.');
+  const settings = readSettings(t3SettingsFile());
+  const overrides = { ...settings.projectSettingsOverrides };
+  overrides[id] = { ...overrides[id], defaultRuntimeMode: SUPERVISED };
+  writeSettings(t3SettingsFile(), { ...settings, projectSettingsOverrides: overrides });
 }
 
 // ---------- choosing a voice ----------

@@ -38,17 +38,21 @@ is English only. Typing works without any model.
 ```bash
 node t3-pet/bridge/pet-bridge.mjs setup
 ```
-It does four things:
+It does five things:
 - creates the pet's secret token in `bridge/config.json`,
 - writes `firmware/main/pet_config.h` (token, port, your Mac's local name, local IP, Tailscale IP),
 - creates `ai/esp32/pet-home` and adds it to T3 Code as a project,
-- picks the model for new pet chats (`claudeAgent` and the model T3 marks as default).
+- picks the model for new pet chats (`claudeAgent` and the model T3 marks as default),
+- sets Pablo to ask you before changing anything (see [Safety](#safety)).
+
+T3 Code must be open.
 
 Options:
 
 | Option | Meaning |
 |---|---|
 | `--project /path/to/folder` | Let the pet work in your own project instead of `pet-home`. |
+| `--read /path/to/folder` | A folder he may also read without asking, such as your notes. Repeat for more. Applies when the project is first added. |
 | `--model <slug>` | Model for new pet chats. Default `claude-haiku-5-5`. A chat keeps the model it started with. |
 | `--provider <id>` | T3 provider instance. Default `claudeAgent`. |
 
@@ -97,6 +101,7 @@ The screens are drawn in [docs/pablo-os-2.html](docs/pablo-os-2.html).
 | Talk | **Tap Pablo**, speak, tap again. Or hold the **BOOT** button while you speak. Up to 20 seconds. |
 | Send or drop what was heard | **Send** or **Cancel**. |
 | Go back | Swipe right, tap the bottom of the screen, or tap **BOOT**. |
+| Turn the screen off | Tap **BOOT** on the first screen; tap it again to light up. Touch is ignored meanwhile, and replies are still heard. |
 | Quick controls (sound, microphone, brightness, type) | Swipe **down** on the first screen. |
 | Quick replies or the keyboard | Swipe **up** on the first screen. |
 | Hear a reply again, or answer it | The round arrow, or the microphone, under the reply. |
@@ -214,9 +219,16 @@ node t3-pet/bridge/pet-bridge.mjs voice George
 
 ## Safety
 
-- **The pet's agent can act on your Mac.** New chats use T3 Code's default **Full access** mode.
-  To approve actions first, switch the "Pablo chat" thread to a supervised mode in T3 Code.
-  Approvals are then given in T3 Code, not on the pet.
+- **Pablo reads; you approve the rest.** Writing files, shell commands and T3 Code's own tools
+  wait until you approve them in T3 Code on your Mac. The pet can't approve: he only says he
+  needs your OK, and brings the answer once you have decided.
+  - `setup` makes Pablo's project **Supervised** in T3 Code and lists what must always ask in
+    `.claude/settings.json` inside the project folder. Supervised alone is not enough: T3's
+    own tools and some shell writes get through.
+  - The bridge checks both before every message, and refuses a chat you switched to full access.
+  - He reads his project folder and any `--read` folder without asking. T3 Code saves hidden
+    git snapshots in a `--read` folder that is a git repository.
+  - This covers messages sent from the pet. Chats you start yourself elsewhere are not affected.
 - **At home the traffic is plain HTTP.** Someone on your Wi-Fi could read messages and the token.
   Over Tailscale it is encrypted.
 - The token is only sent to a local address on networks you marked **Home**.
