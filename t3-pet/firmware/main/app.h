@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PABLO_VERSION    "0.4.2"
+#define PABLO_VERSION    "0.4.3"
 #define MAX_SAVED_NETS   5
 #define MAX_SCAN         24
 #define CHAT_PAGE        8      // chats per request; the bridge sends this many
@@ -48,7 +48,7 @@ void ui_confirm(const char *transcript);
 void ui_speaking(bool speaking);                   // the speaker started or stopped
 void ui_login_qr(const char *url);                 // NULL closes it
 void ui_tailscale(bool on, const char *detail);
-void ui_battery(int percent);                      // -1: unknown
+void ui_battery(int percent, bool charging);       // percent -1: unknown
 void ui_clock(int seconds_since_midnight);
 void ui_wifi_list(const char ssids[][33], const bool *saved, const bool *home, int count);
 void ui_chats(const char ids[][64], const char titles[][48], const char ages[][8], const bool *current,

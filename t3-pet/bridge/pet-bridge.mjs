@@ -31,6 +31,7 @@ const MAX_REPLY_CHARS = 1800;
 const FIRST_MESSAGE_HINT =
   '(You are chatting through a tiny round screen. Reply in plain English text, ' +
   'under 60 words, without markdown.)\n\n';
+const GREETING = 'Pablo here. What do you need?';
 
 // ---------- config ----------
 
@@ -317,7 +318,10 @@ async function selectThread(id) {
     turn += 1;
     config.threadId = null;
     saveConfig(config);
-    update({ state: 'idle', title: 'New chat', you: '', reply: '' });
+    // Thinking for a moment first, so the pet takes the greeting as new and says it aloud.
+    update({ state: 'thinking', title: 'New chat', you: '', reply: '' });
+    const mine = turn;
+    setTimeout(() => mine === turn && update({ state: 'idle', reply: GREETING }), 1500);
     return;
   }
   const found = (await allThreads()).map(forPet).find((t) => t.id === id);

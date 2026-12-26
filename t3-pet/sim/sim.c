@@ -110,7 +110,7 @@ int main(void){
     lv_display_set_flush_cb(d,flush);
     lv_indev_t *in=lv_indev_create(); lv_indev_set_type(in,LV_INDEV_TYPE_POINTER); lv_indev_set_read_cb(in,read_cb);
     ui_init(); run(300);
-    ui_status("MyHomeWiFi"); ui_clock(14*3600+32*60); ui_battery(72); run(1500); shot("01_home"); calls[0]=0;
+    ui_status("MyHomeWiFi"); ui_clock(14*3600+32*60); ui_battery(72,false); run(1500); shot("01_home"); calls[0]=0;
 
     /* talk: tap Pablo, tap again when done */
     tap(180,164); run(1200); shot("02_listening"); expect("tap Pablo starts listening","audio_start 1");
@@ -250,6 +250,33 @@ int main(void){
     boot=true; run(900); expect("holding BOOT talks from a dark screen","audio_start 0");
     if(bright!=prefs.brightness || !find(lv_screen_active(),"Let go when done")){ failures++; puts("FAIL holding did not wake"); }
     boot=false; run(400);
+
+    /* battery and charging */
+#define SEE(text, what) if(!find(lv_screen_active(),text)){ failures++; puts("FAIL " what); } else puts("ok   " what)
+#define GONE(text, what) if(find(lv_screen_active(),text)){ failures++; puts("FAIL " what); } else puts("ok   " what)
+    ui_clear(); run(300); swipe_right(); run(300);
+    GONE(LV_SYMBOL_CHARGE " 72%", "home shows nothing about the battery off charge");
+    ui_battery(72,true); run(900); shot("40_home_charging"); SEE(LV_SYMBOL_CHARGE " 72%", "home shows charging");
+    ui_battery(73,true); run(300); SEE(LV_SYMBOL_CHARGE " 73%", "the level on home keeps up");
+    tap(112,296); run(900); shot("41_settings_charging"); SEE("Charging 73%", "Settings shows charging");
+    ui_battery(73,false); run(300); SEE("73%", "Settings drops the word when unplugged");
+    GONE("Charging 73%", "Settings no longer says charging");
+    ui_battery(73,true); run(300); tap_row("Battery"); run(400); SEE("Restart", "the battery row opens About");
+    shot("42_about_charging"); swipe_right(); run(300); swipe_right(); run(61000);
+    shot("43_rest_charging"); SEE(LV_SYMBOL_CHARGE " Charging 73%", "resting shows charging");
+    ui_battery(74,false); run(900); shot("44_rest_battery"); SEE("74%", "resting shows the level off charge");
+    GONE(LV_SYMBOL_CHARGE " Charging 74%", "resting no longer says charging");
+    tap(180,200); run(900); ui_battery(-1,false); run(300); tap(112,296); run(300);
+    SEE("None", "no battery"); swipe_right(); run(300); ui_battery(72,false);
+
+    /* a phone's curly quote is drawn as a plain one */
+    ui_status("Anna\xE2\x80\x99s iPhone"); run(300); SEE("Anna's iPhone", "curly quote on home"); shot("45_curly");
+    {
+        static const char names[1][33]={"Anna\xE2\x80\x99s iPhone"}; static const bool no[1]={0};
+        swipe(180,100,180,260); run(300); tap(180,265); run(100); swipe_right(); run(300);
+        tap(112,296); run(300); tap_row("Wi-Fi"); ui_wifi_list(names,no,no,1); run(600); shot("46_wifi_phone");
+        SEE("Anna's iPhone", "curly quote in the list"); swipe_right(); run(300); swipe_right(); run(300);
+    }
 
     printf(failures?"%d FAILURES\n":"all checks passed\n",failures);
     return failures!=0;

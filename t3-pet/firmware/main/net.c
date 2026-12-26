@@ -193,7 +193,10 @@ static void wifi_scan(void)
             const char *name = (const char *)aps[i].ssid;
             bool seen = !name[0];
             for (int k = 0; k < scan_count; k++) seen |= strcmp(scan_ssids[k], name) == 0;
-            if (!seen) snprintf(scan_ssids[scan_count++], 33, "%s", name);
+            if (!seen) {
+                ESP_LOGI(TAG, "scan: channel %d, %d dBm, %s", aps[i].primary, aps[i].rssi, name);
+                snprintf(scan_ssids[scan_count++], 33, "%s", name);
+            }
         }
     }
     free(aps);
@@ -475,6 +478,8 @@ static void show_error(int status, const cJSON *json, pet_mood_t mood)
         text = "This isn't your home Wi-Fi. Turn on Tailscale in settings.";
     } else if (!status && ts_on && !ts_ready()) {
         text = "Tailscale isn't connected yet.";
+    } else if (!status && ts_on && !(s && s->home)) {
+        text = "Your Mac doesn't answer on Tailscale. Check the bridge and access rules.";
     } else if (!status) {
         text = "I can't reach your Mac. Is the bridge running?";
     }
@@ -606,10 +611,16 @@ static void poll_state(void)
         const cJSON *clock = cJSON_GetObjectItem(json, "clock");
         if (cJSON_IsNumber(clock)) clock_from_mac(clock->valueint);
         apply_state(json);
-    } else if (!offline_shown) {
-        offline_shown = true;
-        thinking = false;
-        show_error(status, json, PET_SLEEP);
+    } else {
+        // Say it again only when the reason changes, such as Tailscale having connected since.
+        static int told;
+        int why = status ? status : ts_on && !ts_ready() ? -1 : ts_on ? -2 : -3;
+        if (!offline_shown || why != told) {
+            offline_shown = true;
+            told = why;
+            thinking = false;
+            show_error(status, json, PET_SLEEP);
+        }
     }
     cJSON_Delete(json);
 }
@@ -697,8 +708,11 @@ static int gauge_word(i2c_master_dev_handle_t gauge, uint8_t reg)
     return word[0] | word[1] << 8;
 }
 
-static int battery_percent(void)
+// Percent, or -1 with no battery. *charging: current is flowing into it.
+static int battery_read(bool *charging, int *milliamps)
 {
+    *charging = false;
+    *milliamps = 0;
     static i2c_master_dev_handle_t gauge;
     if (!gauge) {
         i2c_device_config_t cfg = { .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = 0x55,
@@ -711,7 +725,11 @@ static int battery_percent(void)
     }
     int status = gauge_word(gauge, 0x0a);                    // bit 3: a battery is connected
     int percent = gauge_word(gauge, 0x2c);
-    return status < 0 || !(status & 8) || percent < 0 || percent > 100 ? -1 : percent;
+    if (status < 0 || !(status & 8) || percent < 0 || percent > 100) return -1;
+    int current = gauge_word(gauge, 0x0c);                   // signed: positive goes in
+    if (current >= 0) *milliamps = (int16_t)current;
+    *charging = *milliamps > 5;
+    return percent;
 }
 
 // ---------------------------------------------------------------- task
@@ -784,11 +802,16 @@ static void net_task(void *arg)
             write_clock(seconds % 86400);
         }
         if (esp_timer_get_time() >= next_battery) {
-            int percent = battery_percent();
+            bool charging;
+            int milliamps, percent = battery_read(&charging, &milliamps);
             static int logged = -2;
-            if (percent != logged) ESP_LOGI(TAG, "battery: %d%% (-1: none found)", logged = percent);
-            ui_battery(percent);
-            next_battery = esp_timer_get_time() + 30 * 1000000LL;
+            if (percent * 2 + charging != logged) {
+                logged = percent * 2 + charging;
+                ESP_LOGI(TAG, "battery: %d%% (-1: none found), %d mA%s", percent, milliamps,
+                         charging ? ", charging" : "");
+            }
+            ui_battery(percent, charging);
+            next_battery = esp_timer_get_time() + 3 * 1000000LL;   // soon enough to see a cable go in
         }
         cmd_t cmd;
         if (xQueueReceive(queue, &cmd, pdMS_TO_TICKS(250)) == pdTRUE) {

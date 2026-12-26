@@ -19,6 +19,7 @@
 #define TEXT    lv_color_hex(0xe8fbff)
 #define MUTED   lv_color_hex(0x7fa6b8)
 #define AMBER   lv_color_hex(0xffb547)
+#define GREEN   lv_color_hex(0x5fe0a0)
 
 #define F_SMALL  (&lv_font_montserrat_14)
 #define F_TEXT   (&lv_font_montserrat_16)
@@ -50,6 +51,8 @@ static pet_mood_t note_mood;
 static bool unread_reply, unread_question, want_reply;
 static bool unread_confirm, unread_qr;   // arrived while the screen was off
 static int battery = -1;
+static bool charging;
+static lv_obj_t *power_label, *power_value;   // the battery, on the screens that show it
 static int clock_at_sync = -1;
 static uint32_t clock_synced;
 static page_t before_rest;
@@ -146,6 +149,23 @@ static lv_obj_t *label(lv_obj_t *parent, const char *text, const lv_font_t *font
     lv_obj_set_style_text_color(l, color, 0);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     return l;
+}
+
+// A network's name as the fonts can draw it: phones like curly quotes, as in "Anna’s iPhone".
+static const char *drawable(const char *name)
+{
+    static char out[48];
+    size_t n = 0;
+    for (const unsigned char *c = (const unsigned char *)name; *c && n < sizeof(out) - 1; c++) {
+        if (c[0] == 0xE2 && c[1] == 0x80 && c[2] >= 0x98 && c[2] <= 0x9D) {
+            out[n++] = c[2] < 0x9C ? '\'' : '"';
+            c += 2;
+        } else {
+            out[n++] = *c;
+        }
+    }
+    out[n] = 0;
+    return out;
 }
 
 // Centred words with their top at y.
@@ -382,6 +402,27 @@ static void home(void)
 static void on_settings(lv_event_t *e);
 static void on_chats(lv_event_t *e) { show(P_CHATS); }
 
+// Home shows it only while charging; the resting screen always; Settings has its own row.
+static void show_power(void)
+{
+    char text[40] = "";
+    if (power_label) {
+        if (battery >= 0 && charging)
+            snprintf(text, sizeof(text), LV_SYMBOL_CHARGE " %s%d%%", page == P_REST ? "Charging " : "", battery);
+        else if (battery >= 0 && page == P_REST)
+            snprintf(text, sizeof(text), "%d%%", battery);
+        lv_label_set_text(power_label, text);
+        lv_obj_set_style_text_color(power_label, charging ? GREEN : MUTED, 0);
+    }
+    if (power_value) {
+        if (battery < 0) snprintf(text, sizeof(text), "None");
+        else snprintf(text, sizeof(text), "%s%d%%", charging ? "Charging " : "", battery);
+        lv_label_set_text(power_value, text);
+        lv_obj_set_style_text_color(power_value, charging ? GREEN : MUTED, 0);
+        lv_obj_align(power_value, LV_ALIGN_RIGHT_MID, -2, 0);
+    }
+}
+
 static void build_home(void)
 {
     if (note_text[0]) {             // something to read: Pablo makes room
@@ -394,6 +435,8 @@ static void build_home(void)
         area(root, 78, 68, 204, 188, on_talk, 0);
         words(root, 244, 250, mood == PET_THINK ? "Still working on it" : "Tap me to talk", F_TEXT, MUTED);
     }
+    power_label = words(root, 288, 84, "", F_SMALL, GREEN);       // between the two buttons
+    show_power();
     ring(47, 252, 130, 88, 112, 296, 48, I_GEAR, 24, NULL, true, on_settings, 0);
     ring(183, 252, 130, 88, 248, 296, 48, I_LIST, 24, NULL, true, on_chats, 0);
 }
@@ -494,7 +537,7 @@ static void build_chats(void)
 
 // ---------------------------------------------------------------- settings
 
-enum { S_WIFI, S_TAILSCALE, S_VOLUME, S_REPLIES, S_MIC, S_CHECK, S_QUIET, S_SOUNDS, S_SCREEN, S_TIME, S_COLOUR, S_BRAIN, S_ABOUT };
+enum { S_WIFI, S_TAILSCALE, S_VOLUME, S_REPLIES, S_MIC, S_CHECK, S_QUIET, S_SOUNDS, S_SCREEN, S_TIME, S_COLOUR, S_BRAIN, S_ABOUT, S_BATTERY };
 
 static int clock_now(void);
 static void clock_text(char *out, size_t size);
@@ -529,6 +572,7 @@ static void on_setting(lv_event_t *e)
     case S_VOLUME:  show(P_VOLUME); return;
     case S_SCREEN:  show(P_SCREEN); return;
     case S_TIME:    show(P_TIME); return;
+    case S_BATTERY:
     case S_ABOUT:   show(P_ABOUT); return;
     case S_TAILSCALE: {
         bool on = !net_tailscale_enabled();
@@ -575,6 +619,8 @@ static void build_settings(void)
     char volume[8], bright[8];
     snprintf(volume, sizeof(volume), "%d", prefs.volume);
     snprintf(bright, sizeof(bright), "%d%%", prefs.brightness);
+    power_value = row(I_BATTERY, "Battery", "100%", on_setting, S_BATTERY);
+    show_power();
     row(I_WIFI, "Wi-Fi", net_status, on_setting, S_WIFI);
     ts_value = row(I_LOCK, "Tailscale", ts_word(), on_setting, S_TAILSCALE);
     row(I_VOLUME, "Volume", volume, on_setting, S_VOLUME);
@@ -745,9 +791,9 @@ static void on_restart(lv_event_t *e) { esp_restart(); }
 static void build_about(void)
 {
     words(root, 34, 200, "About", F_TEXT, MUTED);
-    char text[200], power[24];
+    char text[200], power[32];
     if (battery < 0) snprintf(power, sizeof(power), "No battery");
-    else snprintf(power, sizeof(power), "Battery %d%%", battery);
+    else snprintf(power, sizeof(power), "Battery %d%%%s", battery, charging ? ", charging" : "");
     snprintf(text, sizeof(text), "PabloOS %s\n%s\n%.32s\nTailscale: %.40s", PABLO_VERSION, power, net_status,
              ts_detail);
     reading(70, 290, 140, text, F_TEXT);
@@ -795,12 +841,13 @@ static void build_wifi(void)
         make_list(66);
         if (!wifi_count) list_words("No networks found.", F_TEXT);
         for (int i = 0; i < wifi_count; i++) {
-            lv_obj_t *value = row(I_WIFI, wifi_names[i], wifi_home[i] ? "home" : wifi_saved[i] ? "saved" : "", NULL, 0);
+            lv_obj_t *value = row(I_WIFI, drawable(wifi_names[i]), wifi_home[i] ? "home" : wifi_saved[i] ? "saved" : "", NULL, 0);
             lv_obj_t *r = lv_obj_get_parent(value);
             lv_obj_add_event_cb(r, on_network, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
             lv_obj_add_event_cb(r, on_network, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
         }
-        list_words("Only 2.4 GHz networks show up.\nHold a saved one for more.", F_SMALL);
+        list_words("Only 2.4 GHz networks show up.\nFor an iPhone hotspot, turn on\n"
+                   "Maximize Compatibility.\nHold a saved one for more.", F_SMALL);
         lv_obj_update_layout(list);
         move_thumb();
     }
@@ -823,7 +870,7 @@ static void on_forget(lv_event_t *e)
 
 static void build_network(void)
 {
-    lv_obj_t *name = words(root, 66, 250, wifi_names[picked_net], F_LARGE, TEXT);
+    lv_obj_t *name = words(root, 66, 250, drawable(wifi_names[picked_net]), F_LARGE, TEXT);
     lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
     lv_obj_set_height(name, lv_font_get_line_height(F_LARGE));
     words(root, 98, 270, wifi_home[picked_net] ? "This is a home network." : "Saved network.", F_SMALL, MUTED);
@@ -945,7 +992,7 @@ static void on_keyboard(lv_event_t *e)
 static void build_keyboard(void)
 {
     char title[64];
-    if (join_ssid[0]) snprintf(title, sizeof(title), "Password: %.20s", join_ssid);
+    if (join_ssid[0]) snprintf(title, sizeof(title), "Password: %.20s", drawable(join_ssid));
     else snprintf(title, sizeof(title), "Message");
     words(root, 30, 240, title, F_TEXT, MUTED);
 
@@ -1037,7 +1084,8 @@ static void on_wake(lv_event_t *e) { wake(); }
 
 static void build_rest(void)
 {
-    if (battery >= 0) edge_arc(344, 7, 270, 269, battery, lv_color_hex(0x1d6b76), BG);
+    if (battery >= 0)
+        edge_arc(344, 7, 270, 269, battery, charging ? lv_color_hex(0x2f8f62) : lv_color_hex(0x1d6b76), BG);
     char text[8];
     clock_text(text, sizeof(text));
     clock_label = words(root, 182, 200, text, F_HUGE, TEXT);
@@ -1045,6 +1093,8 @@ static void build_rest(void)
     lv_obj_set_style_transform_pivot_y(clock_label, lv_font_get_line_height(F_HUGE) / 2, 0);
     lv_obj_set_style_transform_scale(clock_label, 370, 0);
     words(root, 268, 200, "Tap to wake", F_TEXT, MUTED);
+    power_label = words(root, 300, 200, "", F_TEXT, MUTED);
+    show_power();
     area(root, 0, 0, 360, 360, on_wake, 0);
 }
 
@@ -1069,6 +1119,7 @@ static void show(page_t which)
         lv_obj_delete_async(root);      // often called from one of its own buttons
     }
     status_label = list = thumb = thumb_track = ts_value = textarea = clock_label = NULL;
+    power_label = power_value = NULL;
     hour_label = minute_label = mac_label = NULL;
     if (which != page) {
         static const char *const NAMES[] = {"home", "listen", "confirm", "think", "reply", "ask", "chats", "settings",
@@ -1371,8 +1422,9 @@ void ui_speaking(bool on)
 void ui_status(const char *text)
 {
     bsp_display_lock(0);
-    if (strcmp(net_status, text)) {
-        snprintf(net_status, sizeof(net_status), "%s", text);
+    const char *name = drawable(text);
+    if (strcmp(net_status, name)) {
+        snprintf(net_status, sizeof(net_status), "%s", name);
         set_status_line();
     }
     bsp_display_unlock();
@@ -1479,10 +1531,15 @@ void ui_tailscale(bool on, const char *detail)
     bsp_display_unlock();
 }
 
-void ui_battery(int percent)
+void ui_battery(int percent, bool on_charge)
 {
     bsp_display_lock(0);
-    battery = percent;
+    if (percent != battery || on_charge != charging) {
+        battery = percent;
+        charging = on_charge;
+        show_power();
+        if (page == P_REST || page == P_ABOUT) show(page);       // these draw more than words
+    }
     bsp_display_unlock();
 }
 

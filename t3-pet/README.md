@@ -21,7 +21,7 @@ pet (ESP32) --home Wi-Fi, or Tailscale--> bridge on your Mac --> T3 Code (chats 
 | PabloOS 2 screens (0.4.0) | Pass the simulator. Flashed: the board starts, joins Wi-Fi, reaches the bridge, rests and reads the battery. |
 | Touch controls, swipes, sounds, voice chat (0.4.0) | Tried by hand on the board: work. |
 | BOOT button | Works. |
-| Tailscale | Worked from a phone hotspot with 0.3.0. |
+| Tailscale | Works from a phone hotspot (checked 26 December 2026, with the access rule in step 4 below). |
 
 ## Set it up
 
@@ -88,7 +88,10 @@ If your network is missing, tap the round arrow at the top to scan again. The fi
 1. On the pet: **gear → Tailscale** to turn it on. A QR code appears.
 2. Scan it with your phone and sign in to the **same Tailscale account as your Mac**.
 3. In the Tailscale admin console: **pablo → Disable key expiry**, so it does not sign out later.
-4. Test: turn on your phone's hotspot, join the pet to it (gear → Wi-Fi), send a message.
+4. If your tailnet has access rules, let the pet reach your Mac on TCP port 8737. Better, give
+   it its own tag (such as `tag:pet`) with only that rule, so it has none of your other rights;
+   tagging also disables key expiry.
+5. Test: turn on your phone's hotspot, join the pet to it (gear → Wi-Fi), send a message.
 
 If you close the QR code too early, turn Tailscale off and on again.
 
@@ -117,6 +120,7 @@ The screens are drawn in [docs/pablo-os-2.html](docs/pablo-os-2.html).
 
 | Setting | What it does |
 |---|---|
+| Battery | The level, and **Charging** while power is going in. The first screen shows a bolt while it charges. |
 | Wi-Fi, Tailscale | Networks, and reaching the Mac from away. |
 | Volume | Speaker loudness, in steps of 10. |
 | Replies | Voice and text (**Both**), **Text** only, or **Voice** only. |
@@ -245,6 +249,7 @@ node t3-pet/bridge/pet-bridge.mjs voice George
 
 | You see | Do this |
 |---|---|
+| "Your Mac doesn't answer on Tailscale" | Is the bridge running? If your tailnet has access rules, they must allow the pet to reach the Mac on TCP port 8737. |
 | "I can't reach your Mac" | Start the bridge. Same Wi-Fi? Guest and hotel networks often block device-to-device traffic. Did you allow `node` in the firewall? |
 | "T3 Code is not running" | Open T3 Code. |
 | "Download a speech model" | T3 Code → Settings → Voice. |
@@ -255,6 +260,7 @@ node t3-pet/bridge/pet-bridge.mjs voice George
 | "Tailscale isn't connected yet" | Wait, or turn it off and on. Watch the log with `flash.sh`. |
 | Chat fails after deleting the thread in T3 | List button → New chat. |
 | Mac got a new address (new router) | Run `setup`, then flash again. |
+| Your phone's hotspot is not listed | The board only has 2.4 GHz. iPhone: Settings → Personal Hotspot → **Maximize Compatibility**, keep that screen open, then tap the round arrow in the Wi-Fi list. Android: set the hotspot band to 2.4 GHz. |
 
 ## How it works
 
@@ -263,7 +269,9 @@ One Node file (Node 18 or newer); only the optional George voice needs more. T3 
 the "plugin".
 
 - **Chat:** runs `t3 thread start|send <…> - --wait --json`, with the message on stdin.
-  The first message of a new chat gets a hint to answer briefly in plain English.
+  The first message of a new chat gets a hint to answer briefly in plain English. **New chat** greets you on the pet
+  without asking the model. To give Pablo a character of his own, put a `CLAUDE.md` in his
+  project folder: every chat reads it.
 - **Voice:** reads the local port from `~/.t3/userdata/server-runtime.json` (so recordings stay
   on the Mac), issues a token with
   `t3 auth session issue` (7 days, revoked on Ctrl+C), then calls

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.3 (26 December 2026)
+
+- **Settings → Battery** shows the level and whether it is charging. While it charges, the first
+  screen shows a bolt and the level, and the resting screen says "Charging".
+- The Wi-Fi list says how to make a phone hotspot show up, and draws names with curly quotes.
+- **New chat** greets you: "Pablo here. What do you need?"
+- The offline message keeps up with what is wrong: it no longer says Tailscale is still
+  connecting once it has connected.
+
 ## 0.4.2 (26 December 2026)
 
 - A tap of BOOT on the first screen turns the screen off; another tap turns it back on.
