@@ -30,7 +30,8 @@
 
 typedef enum {
     P_HOME, P_LISTEN, P_CONFIRM, P_THINK, P_REPLY, P_ASK, P_CHATS, P_SETTINGS, P_WIFI, P_NETWORK,
-    P_VOLUME, P_SCREEN, P_TIME, P_ABOUT, P_QUICK, P_SAY, P_KEYBOARD, P_QR, P_REST, P_OFF
+    P_VOLUME, P_SCREEN, P_TIME, P_ABOUT, P_QUICK, P_SAY, P_KEYBOARD, P_QR, P_REST, P_OFF,
+    P_SESSIONS, P_SESSION, P_DONE
 } page_t;
 
 static page_t page = P_HOME;
@@ -67,6 +68,11 @@ static bool scanning;
 static char chat_ids[MAX_CHATS][64];
 static int chats_loaded;
 static bool chats_more, chats_loading;
+static session_t sessions[MAX_SESSIONS];
+static int session_count;
+static bool sessions_loading;
+static session_t picked;                 // the session being looked at, or that just finished
+static char session_summary[400];        // empty while it is on its way
 
 static void show(page_t which);
 static void go_back(void);
@@ -523,6 +529,115 @@ static void on_chat_pick(lv_event_t *e)
     show(P_THINK);
 }
 
+// ---------------------------------------------------------------- other sessions on the Mac
+
+static lv_color_t state_colour(const char *state)
+{
+    if (!strcmp(state, "working")) return AMBER;
+    if (!strcmp(state, "waiting")) return lv_color_hex(0xff4d5e);
+    return MUTED;
+}
+
+static const char *state_word(const char *state)
+{
+    if (!strcmp(state, "working")) return "working";
+    if (!strcmp(state, "waiting")) return "needs you";
+    return "idle";
+}
+
+// An amber ring round the edge says: this is your Mac, not Pablo's chats.
+static void edge_ring(lv_color_t color)
+{
+    lv_obj_t *c = plain(root, 2, 2, 356, 356);
+    lv_obj_set_style_radius(c, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(c, 3, 0);
+    lv_obj_set_style_border_color(c, color, 0);
+}
+
+static void open_session(const session_t *s)
+{
+    picked = *s;
+    session_summary[0] = 0;
+    net_open_session(picked.id);
+    show(P_SESSION);
+}
+
+static void on_session_pick(lv_event_t *e) { open_session(&sessions[(int)(intptr_t)lv_event_get_user_data(e)]); }
+static void on_sessions(lv_event_t *e) { show(P_SESSIONS); }
+
+static void fill_sessions(void)
+{
+    lv_obj_clean(list);
+    if (!session_count) list_words("Nothing else is running.", F_TEXT);
+    for (int i = 0; i < session_count; i++) {
+        const session_t *s = &sessions[i];
+        if (!i || strcmp(s->source, sessions[i - 1].source)) list_words(s->source, F_SMALL);
+        lv_obj_t *r = area(list, 0, 0, 272, 58, on_session_pick, i);
+        lv_obj_t *dot = plain(r, 18, 17, 12, 12);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(dot, state_colour(s->state), 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        const lv_font_t *fonts[] = { F_LARGE, F_SMALL };
+        char under[48];
+        snprintf(under, sizeof(under), "%.20s - %s", s->where, state_word(s->state));
+        const char *lines[] = { s->name, under };
+        for (int k = 0; k < 2; k++) {
+            lv_obj_t *l = label(r, lines[k], fonts[k], k ? MUTED : TEXT);
+            lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_size(l, 228, lv_font_get_line_height(fonts[k]));
+            lv_obj_set_pos(l, 42, k ? 33 : 8);
+        }
+    }
+    move_thumb();
+}
+
+static void build_sessions(void)
+{
+    edge_ring(AMBER);
+    words(root, 24, 200, "Sessions", F_TEXT, AMBER);
+    make_list(56);
+    list_words("Loading...", F_TEXT);
+    back_ring(I_BACK);
+    sessions_loading = true;
+    net_load_sessions();
+}
+
+static void on_hear_again(lv_event_t *e) { net_speak_session(picked.id); }
+
+static void build_session(void)
+{
+    edge_ring(AMBER);
+    lv_obj_t *name = words(root, 36, 220, picked.name, F_LARGE, TEXT);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(name, lv_font_get_line_height(F_LARGE));
+    words(root, 66, 220, state_word(picked.state), F_TEXT, state_colour(picked.state));
+    reading(96, 280, 140, session_summary[0] ? session_summary : "Loading...", F_TEXT);
+    ring(120, 238, 120, 56, 180, 264, 42, I_AGAIN, 20, NULL, true, on_hear_again, 0);
+    back_ring(I_BACK);
+}
+
+static void on_done_open(lv_event_t *e) { open_session(&picked); }
+
+static void build_done(void)
+{
+    bool waiting = !strcmp(picked.state, "waiting");
+    lv_color_t color = waiting ? AMBER : GREEN;
+    edge_ring(color);
+    lv_obj_t *c = plain(root, 145, 62, 70, 70);
+    lv_obj_set_style_radius(c, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(c, 3, 0);
+    lv_obj_set_style_border_color(c, color, 0);
+    lv_obj_center(icon_create(c, waiting ? I_BELL : I_CHECK, 34, color));
+    lv_obj_t *name = words(root, 152, 280, picked.name, F_LARGE, TEXT);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(name, lv_font_get_line_height(F_LARGE));
+    words(root, 184, 240, waiting ? "needs you" : "finished", F_TEXT, MUTED);
+    words(root, 232, 240, "tap to hear it", F_TEXT, accent());
+    area(root, 0, 0, 360, 288, on_done_open, 0);
+    back_ring(I_X);
+}
+
 static void build_chats(void)
 {
     words(root, 24, 200, "Chats", F_TEXT, MUTED);
@@ -537,7 +652,7 @@ static void build_chats(void)
 
 // ---------------------------------------------------------------- settings
 
-enum { S_WIFI, S_TAILSCALE, S_VOLUME, S_REPLIES, S_MIC, S_CHECK, S_QUIET, S_SOUNDS, S_SCREEN, S_TIME, S_COLOUR, S_BRAIN, S_ABOUT, S_BATTERY };
+enum { S_WIFI, S_TAILSCALE, S_VOLUME, S_REPLIES, S_MIC, S_CHECK, S_QUIET, S_SOUNDS, S_SCREEN, S_TIME, S_COLOUR, S_BRAIN, S_ABOUT, S_BATTERY, S_ALERTS };
 
 static int clock_now(void);
 static void clock_text(char *out, size_t size);
@@ -595,6 +710,7 @@ static void on_setting(lv_event_t *e)
         if (prefs.sounds) audio_chime();
         now = on_off(prefs.sounds);
         break;
+    case S_ALERTS:  prefs.alerts = !prefs.alerts; now = on_off(prefs.alerts); break;
     case S_BRAIN:
         prefs.brain = (prefs.brain + 1) % 3;
         net_send_brain();
@@ -629,6 +745,7 @@ static void build_settings(void)
     row(I_CHECK, "Check words", on_off(prefs.check), on_setting, S_CHECK);
     row(I_QUIET, "Quiet stop", on_off(prefs.quiet), on_setting, S_QUIET);
     row(I_BELL, "Sounds", on_off(prefs.sounds), on_setting, S_SOUNDS);
+    row(I_LIST, "Alerts", on_off(prefs.alerts), on_setting, S_ALERTS);
     row(I_SUN, "Screen", bright, on_setting, S_SCREEN);
     char time[8];
     clock_text(time, sizeof(time));
@@ -1109,6 +1226,7 @@ static void (*const BUILD[])(void) = {
     [P_NETWORK] = build_network, [P_VOLUME] = build_volume,     [P_SCREEN] = build_screen,
     [P_TIME] = build_time,       [P_ABOUT] = build_about,     [P_QUICK] = build_quick,       [P_SAY] = build_say,
     [P_KEYBOARD] = build_keyboard, [P_QR] = build_qr,           [P_REST] = build_rest,     [P_OFF] = build_off,
+    [P_SESSIONS] = build_sessions, [P_SESSION] = build_session, [P_DONE] = build_done,
 };
 
 static void show(page_t which)
@@ -1123,7 +1241,8 @@ static void show(page_t which)
     hour_label = minute_label = mac_label = NULL;
     if (which != page) {
         static const char *const NAMES[] = {"home", "listen", "confirm", "think", "reply", "ask", "chats", "settings",
-            "wifi", "network", "volume", "screen", "time", "about", "quick", "say", "keyboard", "qr", "rest", "off"};
+            "wifi", "network", "volume", "screen", "time", "about", "quick", "say", "keyboard", "qr", "rest", "off",
+            "sessions", "session", "done"};
         ESP_LOGI("ui", "screen: %s (last touch %u s ago)", NAMES[which],
                  (unsigned)(lv_display_get_inactive_time(NULL) / 1000));
     }
@@ -1158,6 +1277,8 @@ static void go_back(void)
     case P_ABOUT:
     case P_QR:      show(P_SETTINGS); break;
     case P_NETWORK: show(P_WIFI); break;
+    case P_SESSIONS: show(P_CHATS); break;
+    case P_SESSION:  audio_hush(); show(P_SESSIONS); break;
     case P_KEYBOARD:
         if (join_ssid[0]) show(P_WIFI);
         else show(P_SAY);
@@ -1477,7 +1598,14 @@ void ui_note(pet_mood_t next, const char *text)
     bsp_display_lock(0);
     want_reply = false;
     set_mood(next);
-    if (page == P_CHATS && chats_loading) {
+    if (page == P_SESSIONS && sessions_loading) {
+        sessions_loading = false;
+        lv_obj_clean(list);
+        list_words(text, F_TEXT);
+    } else if (page == P_SESSION && !session_summary[0]) {
+        snprintf(session_summary, sizeof(session_summary), "%s", text);
+        show(P_SESSION);
+    } else if (page == P_CHATS && chats_loading) {
         chats_loading = chats_more = false;
         if (!chats_loaded && list) {
             lv_obj_clean(list);
@@ -1517,6 +1645,43 @@ void ui_confirm(const char *text)
     news();
     if (page == P_OFF) unread_confirm = true;
     else show(P_CONFIRM);
+    bsp_display_unlock();
+}
+
+void ui_sessions(const session_t *found, int count)
+{
+    bsp_display_lock(0);
+    session_count = count > MAX_SESSIONS ? MAX_SESSIONS : count;
+    memcpy(sessions, found, session_count * sizeof(session_t));
+    sessions_loading = false;
+    if (page == P_SESSIONS && list) fill_sessions();
+    bsp_display_unlock();
+}
+
+bool ui_session(const char *id, const char *summary)
+{
+    bsp_display_lock(0);
+    bool wanted = page == P_SESSION && !strcmp(id, picked.id);
+    if (wanted) {
+        snprintf(session_summary, sizeof(session_summary), "%s", summary);
+        show(P_SESSION);
+    }
+    bsp_display_unlock();
+    return wanted;
+}
+
+// A session stopped working: chime, and say which if you are not in the middle of something.
+void ui_session_event(const session_t *session)
+{
+    bsp_display_lock(0);
+    if (prefs.alerts && page != P_LISTEN) {
+        if (prefs.sounds) audio_chime();
+        if ((page == P_HOME && !note_text[0]) || page == P_REST || page == P_SESSIONS || page == P_DONE) {
+            picked = *session;
+            news();
+            show(P_DONE);
+        }
+    }
     bsp_display_unlock();
 }
 
@@ -1587,6 +1752,9 @@ void ui_chats(const char ids[][64], const char titles[][48], const char ages[][8
     if (page == P_CHATS && list && offset == chats_loaded) {
         if (!offset) {
             lv_obj_clean(list);
+            lv_obj_t *over = lv_obj_get_parent(row(I_LIST, "Sessions", LV_SYMBOL_RIGHT, on_sessions, 0));
+            lv_obj_set_style_text_color(lv_obj_get_child(over, 1), AMBER, 0);
+            lv_obj_set_style_text_color(lv_obj_get_child(over, 2), AMBER, 0);
             row(I_PLUS, "New chat", "", on_chat_pick, -1);
         }
         for (int i = 0; i < count && offset + i < MAX_CHATS; i++) {

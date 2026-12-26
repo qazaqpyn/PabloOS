@@ -10,6 +10,7 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync
 import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { watchSessions } from './sessions.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CONFIG_FILE = process.env.PET_CONFIG || join(HERE, 'config.json');
@@ -108,9 +109,19 @@ function t3Error(result) {
 
 // ---------- text for a small screen ----------
 
+// Session titles may be in Russian, which the pet's font cannot draw: spell them in Latin letters.
+const CYRILLIC = 'а:a б:b в:v г:g д:d е:e ё:e ж:zh з:z и:i й:y к:k л:l м:m н:n о:o п:p р:r с:s т:t у:u ф:f х:kh ц:ts ч:ch ш:sh щ:sch ъ: ы:y ь: э:e ю:yu я:ya';
+const LATIN = new Map(CYRILLIC.split(' ').map((pair) => pair.split(':')));
+const latin = (text) =>
+  text.replace(/[\u0400-\u04ff]/g, (c) => {
+    const found = LATIN.get(c.toLowerCase());
+    if (found === undefined) return c;
+    return c === c.toLowerCase() ? found : found.charAt(0).toUpperCase() + found.slice(1);
+  });
+
 /** The pet's font only has plain ASCII, so tidy markdown and swap other characters. */
 export function forScreen(text, limit = MAX_REPLY_CHARS) {
-  const plain = String(text ?? '')
+  const plain = latin(String(text ?? ''))
     .replace(/```[\w-]*\n?/g, '')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
@@ -330,6 +341,19 @@ async function selectThread(id) {
   config.threadId = id;
   saveConfig(config);
   update({ state: 'idle', title: found.title, you: '', reply: await latestAssistantText() });
+}
+
+// ---------- other sessions ----------
+
+let sessions = null; // the watcher, once the server is up
+
+const sessionLine = (s) => `${s.name}. ${{ working: 'Working', waiting: 'Needs you', idle: 'Idle' }[s.state]}.`;
+const forList = ({ id, source, name, where, state }) => ({ id, source, name, where, state });
+
+function findSession(id) {
+  const found = sessions?.state.list.find((s) => s.id === id);
+  if (!found) throw new HttpError(404, 'That session has ended.');
+  return found;
 }
 
 // ---------- voice (T3 Code's built-in speech-to-text) ----------
@@ -562,7 +586,16 @@ async function route(req) {
   const path = req.url.split('?')[0];
   if (req.method === 'GET' && path === '/v1/state') {
     const d = new Date(); // the pet has no clock of its own until we tell it the local time
-    return { ...chat, clock: d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() };
+    const clock = d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
+    return { ...chat, clock, event: sessions?.state.event };
+  }
+  const query = new URL(req.url, 'http://pet').searchParams;
+  if (req.method === 'GET' && path === '/v1/sessions') {
+    return { sessions: (sessions?.state.list ?? []).map(forList) };
+  }
+  if (req.method === 'GET' && path === '/v1/session') {
+    const s = findSession(query.get('id'));
+    return { ...forList(s), summary: s.summary };
   }
   if (req.method === 'POST' && path === '/v1/model') {
     const { model } = await readJson(req);
@@ -573,11 +606,15 @@ async function route(req) {
     return chat;
   }
   if (req.method === 'GET' && path === '/v1/speech') {
+    if (query.has('session')) {
+      const s = findSession(query.get('session'));
+      return speak(`${sessionLine(s)} ${s.summary || 'No reply yet.'}`);
+    }
     if (chat.state === 'thinking' || !chat.reply) throw new HttpError(404, 'Nothing to say.');
     return speak(chat.reply);
   }
   if (req.method === 'GET' && path === '/v1/threads') {
-    const offset = Number(new URL(req.url, 'http://pet').searchParams.get('offset')) || 0;
+    const offset = Number(query.get('offset')) || 0;
     return listThreads(Math.max(0, Math.floor(offset)));
   }
   if (req.method === 'POST' && path === '/v1/thread') {
@@ -809,6 +846,7 @@ if (isMain) {
     server.listen(config.port, '0.0.0.0', async () => {
       console.log(`Pablo bridge on port ${config.port}. Project: ${config.project}`);
       console.log('Press Ctrl+C to stop.');
+      sessions = watchSessions({ folder: config.project, clean: forScreen, deps: { t3, t3Get, parseJson } });
       try {
         const problem = await voiceProblem();
         console.log(problem ? `Voice: ${problem}` : 'Voice: ready.');
@@ -827,6 +865,7 @@ if (isMain) {
     });
     const stop = async () => {
       george?.child.kill();
+      sessions?.stop();
       if (session?.sessionId) await t3(['auth', 'session', 'revoke', session.sessionId]);
       process.exit(0);
     };

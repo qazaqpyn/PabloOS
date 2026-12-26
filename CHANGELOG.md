@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 (27 December 2026)
+
+**Restart the bridge and flash the board** after updating.
+
+- **Chats → Sessions** lists the other sessions on your Mac, Claude Code and T3 Code, with what
+  each is doing. Tap one to hear its latest reply. It only looks: nothing can be sent.
+- A chime and a notice when a session stops working. **Settings → Alerts** turns it off.
+- Ask Pablo "what's running?" and he answers from the same list.
+- Session names in Russian are spelled in Latin letters.
+
 ## 0.4.3 (26 December 2026)
 
 - **Settings → Battery** shows the level and whether it is charging. While it charges, the first

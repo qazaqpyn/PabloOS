@@ -79,6 +79,10 @@ void net_toggle_home(const char *s){ note("toggle_home '%s'",s); }
 void net_forget_wifi(const char *s){ note("forget '%s'",s); }
 void net_load_chats(int offset){ note("load_chats %d",offset); }
 void net_select_thread(const char *i){ note("select '%s'",i); }
+void net_load_sessions(void){ note("load_sessions"); }
+void net_open_session(const char *i){ note("open_session '%s'",i); }
+void net_speak_session(const char *i){ note("speak_session '%s'",i); }
+static const session_t demo[3]={{"s-0","ESP32 pet","ai","Claude","working"},{"s-1","A very long session name about the gateway","infra","Claude","waiting"},{"s-2","Deploy","infra","T3 Code","idle"}};
 void audio_start(bool tapped){ note("audio_start %d",tapped); }
 void audio_stop(bool s){ note("audio_stop %d",s); }
 void audio_hush(void){ note("hush"); }
@@ -152,9 +156,9 @@ int main(void){
     swipe(180,250,180,80); expect("scrolling to the end asks for older ones","load_chats 8");
     give_chats(8,true); swipe(180,250,180,80); swipe(180,250,180,80); shot("15_chats_scrolled"); calls[0]=0;
     give_chats(16,false); swipe(180,100,180,260); for(int i=0;i<8;i++) swipe(180,100,180,260);
-    calls[0]=0; tap(180,95); expect("New chat","select ''");
+    calls[0]=0; tap(180,163); expect("New chat","select ''");
     ui_clear(); run(300);
-    tap(248,296); give_chats(0,false); calls[0]=0; tap(180,163); expect("open a chat","select 'id-0'");
+    tap(248,296); give_chats(0,false); calls[0]=0; tap(180,233); expect("open a chat","select 'id-0'");
     ui_reply("Here is where we were.",false); run(600); shot("16_opened_chat");
     swipe_right(); calls[0]=0;
 
@@ -277,6 +281,24 @@ int main(void){
         tap(112,296); run(300); tap_row("Wi-Fi"); ui_wifi_list(names,no,no,1); run(600); shot("46_wifi_phone");
         SEE("Anna's iPhone", "curly quote in the list"); swipe_right(); run(300); swipe_right(); run(300);
     }
+
+    /* other sessions */
+    ui_clear(); run(300); swipe_right(); run(300);
+    tap(248,296); give_chats(0,false); shot("47_chats_with_sessions"); calls[0]=0;
+    tap(180,95); run(200); expect("Sessions row loads the list","load_sessions");
+    ui_sessions(demo,3); run(400); shot("48_sessions"); SEE("T3 Code","sessions are grouped"); SEE("ai - working","folder and state under the name");
+    tap_row("ESP32 pet"); expect("tapping a session opens it","open_session 's-0'");
+    if(!ui_session("s-0","Web access is on and the test passed.")){ failures++; puts("FAIL summary refused"); }
+    run(400); shot("49_session"); SEE("Web access is on and the test passed.","the summary is shown");
+    tap(180,264); expect("Again reads it once more","speak_session 's-0'");
+    swipe_right(); expect("back from a session quiets it","hush"); ui_sessions(demo,3); run(300);
+    if(ui_session("s-0","late")){ failures++; puts("FAIL a late summary was taken"); }
+    swipe_right(); run(300); swipe_right(); run(300); calls[0]=0;
+    ui_session_event(&demo[2]); run(500); shot("50_finished"); expect("a finished session chimes","chime"); SEE("finished","the notice shows");
+    tap(180,200); expect("tap hears it","open_session 's-2'"); swipe_right(); run(300); swipe_right(); run(300); swipe_right(); run(300);
+    ui_session_event(&demo[1]); run(500); shot("51_needs_you"); SEE("needs you","a waiting session says so"); tap(180,320); calls[0]=0;
+    prefs.alerts=0; ui_session_event(&demo[2]); run(300); expect("alerts off stays quiet",""); GONE("finished","no notice with alerts off"); prefs.alerts=1;
+    tap(180,164); run(300); calls[0]=0; ui_session_event(&demo[2]); run(300); expect("no chime while listening",""); swipe_right(); run(300);
 
     printf(failures?"%d FAILURES\n":"all checks passed\n",failures);
     return failures!=0;

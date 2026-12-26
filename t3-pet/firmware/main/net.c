@@ -1,5 +1,6 @@
 // Wi-Fi, Tailscale and the small HTTP client that talks to the bridge on your Mac.
 // One task does all the slow work; the screen only queues commands for it.
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -37,7 +38,7 @@
 static const char *TAG = "net";
 
 typedef enum { CMD_SEND, CMD_VOICE, CMD_TS, CMD_SCAN, CMD_JOIN, CMD_HOME, CMD_FORGET, CMD_CHATS, CMD_SELECT,
-               CMD_REPLAY, CMD_BRAIN } cmd_kind_t;
+               CMD_REPLAY, CMD_BRAIN, CMD_SESSIONS, CMD_SESSION, CMD_SPEAK_SESSION } cmd_kind_t;
 
 typedef struct {
     cmd_kind_t kind;
@@ -69,6 +70,7 @@ static bool thinking;
 static bool offline_shown;
 static bool via_tailscale;
 static bool speak_due;   // a new reply is waiting to be read aloud
+static char speak_session[64];   // or another session's summary is
 static volatile bool prefs_dirty;
 prefs_t prefs = PREFS_DEFAULT;
 
@@ -549,8 +551,19 @@ static void apply_state(const cJSON *json)
     }
 }
 
-// Fetches the latest reply as sound and hands it to the speaker.
-static void fetch_speech(void)
+// A session id is safe inside a query once anything unusual is written as %xx.
+static void with_id(char *out, size_t size, const char *path, const char *id)
+{
+    size_t n = snprintf(out, size, "%s", path);
+    for (const unsigned char *c = (const unsigned char *)id; *c && n + 4 < size; c++) {
+        if (isalnum(*c) || strchr("-_.:", *c)) out[n++] = *c;
+        else n += snprintf(out + n, size - n, "%%%02X", *c);
+    }
+    out[n] = 0;
+}
+
+// Fetches the latest reply, or a session's summary, as sound and hands it to the speaker.
+static void fetch_speech(const char *path)
 {
     unsigned turn = audio_turn();
     ESP_LOGI(TAG, "fetching speech");
@@ -560,10 +573,10 @@ static void fetch_speech(void)
         return;
     }
 
-    char head[200];
+    char head[400];
     int n = snprintf(head, sizeof(head),
-                     "GET /v1/speech HTTP/1.1\r\nHost: pet\r\nX-Pet-Token: %s\r\nConnection: close\r\n\r\n",
-                     PET_TOKEN);
+                     "GET %s HTTP/1.1\r\nHost: pet\r\nX-Pet-Token: %s\r\nConnection: close\r\n\r\n",
+                     path, PET_TOKEN);
     size_t got = 0, size = 0;
     char *start = NULL;
     uint8_t *sound = NULL;
@@ -601,6 +614,23 @@ static void fetch_speech(void)
     conn_close(&c);
 }
 
+// The bridge counts sessions that stopped working; tell about each new one.
+static void check_event(const cJSON *json)
+{
+    static int seen = -1;   // the count at the last look; -1: not looked yet
+    const cJSON *event = cJSON_GetObjectItem(json, "event");
+    if (!event) return;
+    int n = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(event, "n"));
+    if (seen >= 0 && n > seen) {
+        session_t s = {0};
+        snprintf(s.id, sizeof(s.id), "%s", str(event, "id"));
+        snprintf(s.name, sizeof(s.name), "%s", str(event, "name"));
+        snprintf(s.state, sizeof(s.state), "%s", str(event, "state"));
+        ui_session_event(&s);
+    }
+    seen = n;
+}
+
 static void poll_state(void)
 {
     cJSON *json;
@@ -611,6 +641,7 @@ static void poll_state(void)
         const cJSON *clock = cJSON_GetObjectItem(json, "clock");
         if (cJSON_IsNumber(clock)) clock_from_mac(clock->valueint);
         apply_state(json);
+        check_event(json);
     } else {
         // Say it again only when the reason changes, such as Tailscale having connected since.
         static int told;
@@ -687,6 +718,47 @@ static void load_chats(int offset)
     cJSON_Delete(json);
 }
 
+static void load_sessions(void)
+{
+    static session_t found[MAX_SESSIONS];
+    cJSON *json;
+    int status = request("GET", "/v1/sessions", "application/json", NULL, 0, 10000, &json);
+    if (status != 200) {
+        show_error(status, json, PET_SAD);
+    } else {
+        int n = 0;
+        const cJSON *item;
+        cJSON_ArrayForEach(item, cJSON_GetObjectItem(json, "sessions")) {
+            if (n == MAX_SESSIONS) break;
+            session_t *s = &found[n++];
+            snprintf(s->id, sizeof(s->id), "%s", str(item, "id"));
+            snprintf(s->name, sizeof(s->name), "%s", str(item, "name"));
+            snprintf(s->where, sizeof(s->where), "%s", str(item, "where"));
+            snprintf(s->source, sizeof(s->source), "%s", str(item, "source"));
+            snprintf(s->state, sizeof(s->state), "%s", str(item, "state"));
+        }
+        ui_sessions(found, n);
+    }
+    cJSON_Delete(json);
+}
+
+static void open_session(const char *id)
+{
+    char path[240];
+    with_id(path, sizeof(path), "/v1/session?id=", id);
+    cJSON *json;
+    int status = request("GET", path, "application/json", NULL, 0, 10000, &json);
+    if (status != 200) {
+        show_error(status, json, PET_SAD);
+    } else {
+        const char *summary = str(json, "summary");
+        if (ui_session(id, summary[0] ? summary : "No reply yet.") && prefs.replies != REPLY_TEXT) {
+            snprintf(speak_session, sizeof(speak_session), "%s", id);
+        }
+    }
+    cJSON_Delete(json);
+}
+
 static void forget_wifi(const char *ssid)
 {
     saved_net_t *s = find_saved(ssid);
@@ -747,6 +819,9 @@ static void handle(const cmd_t *cmd)
     case CMD_VOICE:   send_voice(cmd->samples, cmd->count); break;
     case CMD_SELECT:  post_json("/v1/thread", "id", cmd->a); break;
     case CMD_CHATS:   load_chats((int)cmd->count); break;
+    case CMD_SESSIONS: load_sessions(); break;
+    case CMD_SESSION:  open_session(cmd->a); break;
+    case CMD_SPEAK_SESSION: snprintf(speak_session, sizeof(speak_session), "%s", cmd->a); break;
     case CMD_FORGET:  forget_wifi(cmd->a); wifi_scan(); show_wifi_list(); break;
     case CMD_SCAN:    wifi_scan(); show_wifi_list(); break;
     case CMD_JOIN:    wifi_join(cmd->a, cmd->b); break;
@@ -836,7 +911,13 @@ static void net_task(void *arg)
         ts_tick();
         if (speak_due && !thinking) {
             speak_due = false;
-            if (wifi_up()) fetch_speech();
+            if (wifi_up()) fetch_speech("/v1/speech");
+        }
+        if (speak_session[0]) {
+            char path[240];
+            with_id(path, sizeof(path), "/v1/speech?session=", speak_session);
+            speak_session[0] = 0;
+            if (wifi_up()) fetch_speech(path);
         }
         if (wifi_up() && now >= next_poll) {
             poll_state();
@@ -872,6 +953,9 @@ void net_join_wifi(const char *ssid, const char *pass) { post((cmd_t){ .kind = C
 void net_toggle_home(const char *ssid) { post((cmd_t){ .kind = CMD_HOME, .a = strdup(ssid) }); }
 void net_load_chats(int offset) { post((cmd_t){ .kind = CMD_CHATS, .count = offset }); }
 void net_select_thread(const char *id) { post((cmd_t){ .kind = CMD_SELECT, .a = strdup(id) }); }
+void net_load_sessions(void) { post((cmd_t){ .kind = CMD_SESSIONS }); }
+void net_open_session(const char *id) { post((cmd_t){ .kind = CMD_SESSION, .a = strdup(id) }); }
+void net_speak_session(const char *id) { post((cmd_t){ .kind = CMD_SPEAK_SESSION, .a = strdup(id) }); }
 
 void net_load_prefs(void) { load_settings(); }
 

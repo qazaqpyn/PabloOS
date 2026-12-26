@@ -4,11 +4,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PABLO_VERSION    "0.4.3"
+#define PABLO_VERSION    "0.5.0"
 #define MAX_SAVED_NETS   5
 #define MAX_SCAN         24
 #define CHAT_PAGE        8      // chats per request; the bridge sends this many
 #define MAX_CHATS        64     // and the list stops growing here
+#define MAX_SESSIONS     16     // other sessions on the Mac; the bridge sends no more
 #define RECORD_SECONDS   20
 #define SAMPLE_RATE      16000
 
@@ -29,12 +30,22 @@ typedef struct {
     uint8_t colour;       // 0..3
     uint8_t brain;        // 0 haiku, 1 sonnet, 2 opus
     uint8_t mac_time;     // the Mac keeps the clock right; setting it by hand turns this off
+    uint8_t alerts;       // say when another session on the Mac stops working
 } prefs_t;   // new settings go at the end, so saved ones survive an update
 
 #define PREFS_DEFAULT { .volume = 80, .brightness = 80, .replies = REPLY_BOTH, .mic = 1, .check = 1, \
-                        .quiet = 1, .sounds = 1, .rest = 1, .mac_time = 1 }
+                        .quiet = 1, .sounds = 1, .rest = 1, .mac_time = 1, .alerts = 1 }
 
 extern prefs_t prefs;
+
+// ---- another session on the Mac, as the bridge describes it ----
+typedef struct {
+    char id[64];
+    char name[48];
+    char where[24];       // the folder it runs in
+    char source[12];      // "Claude" or "T3 Code"
+    char state[10];       // "working", "waiting" or "idle"
+} session_t;
 
 // ---- ui.c (safe to call from any task) ----
 void ui_init(void);
@@ -53,6 +64,9 @@ void ui_clock(int seconds_since_midnight);
 void ui_wifi_list(const char ssids[][33], const bool *saved, const bool *home, int count);
 void ui_chats(const char ids[][64], const char titles[][48], const char ages[][8], const bool *current,
               int count, int offset, bool more);   // one page, starting at offset
+void ui_sessions(const session_t *found, int count);
+bool ui_session(const char *id, const char *summary);      // false: no longer being looked at
+void ui_session_event(const session_t *session);           // it stopped working
 
 // ---- net.c (safe to call from the screen; they only queue work) ----
 void net_load_prefs(void);       // before the screen starts
@@ -71,6 +85,9 @@ void net_toggle_home(const char *ssid);
 void net_forget_wifi(const char *ssid);
 void net_load_chats(int offset);
 void net_select_thread(const char *id);                // "" starts a new chat
+void net_load_sessions(void);
+void net_open_session(const char *id);                 // fetch its summary
+void net_speak_session(const char *id);
 
 // ---- audio.c ----
 void audio_init(void);

@@ -14,13 +14,14 @@ pet (ESP32) --home Wi-Fi, or Tailscale--> bridge on your Mac --> T3 Code (chats 
   [Developing](#developing) · [What we did](#what-we-did-and-why) ·
   [Left to do](#left-to-do) · [Remove](#remove-everything)
 
-## Status (26 December 2026)
+## Status (27 December 2026)
 
 | Part | State |
 |---|---|
 | PabloOS 2 screens (0.4.0) | Pass the simulator. Flashed: the board starts, joins Wi-Fi, reaches the bridge, rests and reads the battery. |
 | Touch controls, swipes, sounds, voice chat (0.4.0) | Tried by hand on the board: work. |
 | BOOT button | Works. |
+| Sessions list and finish chime (0.5.0) | Pass the simulator and tried by hand on the board: work. |
 | Tailscale | Works from a phone hotspot (checked 26 December 2026, with the access rule in step 4 below). |
 
 ## Set it up
@@ -111,6 +112,7 @@ The screens are drawn in [docs/pablo-os-2.html](docs/pablo-os-2.html).
 | Answer the agent's question | **Yes**, **No**, or tap Pablo and say something else. |
 | Stop him speaking | Tap the orb, or press BOOT. |
 | Switch or start a chat | List button → tap a chat. Scroll for older ones. |
+| See what else is running on the Mac | List button → **Sessions** (or ask "what's running?"). Tap one to hear its latest reply. |
 | Change settings | Gear button: see below. |
 | Mark a network as Home, or forget it | Gear → Wi-Fi → **hold** a saved network. |
 | Retype a changed password | Tap the network; when joining fails, tap it again. |
@@ -128,6 +130,7 @@ The screens are drawn in [docs/pablo-os-2.html](docs/pablo-os-2.html).
 | Check words | Show what was heard before sending it. Off sends it at once. |
 | Quiet stop | After a tap, stop recording when you have been quiet for about 1.6 seconds. |
 | Sounds | Chimes when listening starts and ends, and when a reply arrives. |
+| Alerts | Say when another session on the Mac stops working: a chime (if Sounds is on) and a notice. |
 | Screen | Brightness, and when to rest (30 s, 1 min, 5 min, never). |
 | Time | Set hours and minutes (hold to run through them). **Mac sets it** lets the bridge keep it right; changing the time yourself turns that off. |
 | Colour | Cyan, amber, violet or green. |
@@ -145,6 +148,11 @@ and the words under the name show what is going on:
 | Amber | Needs you | A question, or something to try again |
 | Red | Problem | Something went wrong; the message says what |
 | Dim grey-blue | Offline | Cannot reach the Mac |
+
+**Sessions** shows your running Claude Code sessions, and T3 Code chats used in the last day
+(Pablo's own chats are left out). Amber is working, red needs you, grey is idle. It only looks:
+nothing can be sent from there. Telling "needs you" from "finished" has not been tried against a
+session that is really waiting for approval.
 
 After a while without a touch the screen dims and shows the time and battery. Tap to wake it; a
 new reply or question wakes it too. The time is kept on the board's clock chip. It shows
@@ -233,6 +241,10 @@ node t3-pet/bridge/pet-bridge.mjs voice George
   - He reads his project folder and any `--read` folder without asking. T3 Code saves hidden
     git snapshots in a `--read` folder that is a git repository.
   - This covers messages sent from the pet. Chats you start yourself elsewhere are not affected.
+- **Other sessions' latest replies reach the pet and Pablo.** While it runs, the bridge writes
+  them, shortened and with things that look like keys or passwords hidden, to `sessions.md` in
+  Pablo's folder. The hiding is a best effort. If Pablo may browse the web, a malicious page
+  could try to get him to send that text out.
 - **At home the traffic is plain HTTP.** Someone on your Wi-Fi could read messages and the token.
   Over Tailscale it is encrypted.
 - The token is only sent to a local address on networks you marked **Home**.
@@ -278,6 +290,8 @@ the "plugin".
   `GET /api/voice/status` and `POST /api/voice/transcribe`.
   The body is `[uint32 LE: options length | 0x80000000][options JSON][16 kHz mono PCM16]`.
   This is T3 Code's **internal** API (read from version 0.1.17), so an update could break it.
+- **Sessions:** every 10 seconds `sessions.mjs` reads `claude agents --json`, the end of each
+  session's transcript and `t3 thread list|show`, and writes `sessions.md`.
 - **Speech:** George, kept loaded by `bridge/george.py`, or `say` on the Mac
   ([Pablo's voice](#pablos-voice)), at most one minute. A speaker must be connected to the board.
 - **Screen text:** replies are stripped of markdown, turned into plain ASCII and cut at 1800
@@ -287,13 +301,15 @@ API for the pet (every request needs the header `X-Pet-Token`):
 
 | Request | Body | Answer |
 |---|---|---|
-| `GET /v1/state` | | `{seq, state: idle\|thinking\|waiting\|error, title, you, reply, clock}`; `clock` is seconds since midnight |
+| `GET /v1/state` | | `{seq, state: idle\|thinking\|waiting\|error, title, you, reply, clock, event}`; `clock` is seconds since midnight, `event.n` counts sessions that stopped working |
 | `POST /v1/chat` | `{"text": "…"}` | the state; `409` while still working |
 | `GET /v1/threads?offset=0` | | `{threads: [{id, title, age, current}], more}`, 8 at a time |
 | `POST /v1/model` | `{"model": "haiku\|sonnet\|opus"}` | the state; used by new chats |
 | `POST /v1/thread` | `{"id": "…"}`, `""` for a new chat | the state |
 | `POST /v1/voice` | raw 16 kHz mono PCM16, max 30 s | `{text}` |
-| `GET /v1/speech` | | the latest reply as raw 16 kHz mono PCM16; `404` if there is none |
+| `GET /v1/sessions` | | `{sessions: [{id, name, where, source, state}]}`, at most 16 |
+| `GET /v1/session?id=…` | | one of them with `summary` |
+| `GET /v1/speech` (`?session=…` for a summary) | | the latest reply as raw 16 kHz mono PCM16; `404` if there is none |
 
 `bridge/config.json` (created for you): `port`, `project`, `threadId`, `provider`, `model`,
 `token`. Environment variables for testing: `T3_BIN`, `T3CODE_HOME`, `PET_CONFIG`, `PET_HEADER`,
