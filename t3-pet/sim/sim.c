@@ -1,3 +1,6 @@
+// Runs the real screen code on the Mac: touches it like a finger would, checks what it asks
+// the board to do, and saves pictures of the screens.
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,29 +19,87 @@ static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *p){
 }
 static void read_cb(lv_indev_t *i, lv_indev_data_t *d){ d->point.x=px; d->point.y=py; d->state=down?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED; }
 static void run(int ms){ for(int i=0;i<ms;i+=10){ now+=10; lv_timer_handler(); } }
-static void tap(int x,int y){ px=x;py=y;down=true; run(90); down=false; run(150); }
+static void tap(int x,int y){ px=x;py=y;down=true; run(90); down=false; run(250); }
+static void hold(int x,int y,int ms){ px=x;py=y;down=true; run(ms); down=false; run(250); }
+static void swipe(int x0,int y0,int x1,int y1){
+    px=x0;py=y0;down=true; run(70);
+    for(int i=1;i<=8;i++){ px=x0+(x1-x0)*i/8; py=y0+(y1-y0)*i/8; run(34); }
+    down=false; run(500);
+}
+static void swipe_right(void){ swipe(100,180,270,184); }
+/* the label with these words on the current screen */
+static lv_obj_t *find(lv_obj_t *o, const char *text){
+    if(lv_obj_has_flag(o,LV_OBJ_FLAG_HIDDEN)) return NULL;
+    if(lv_obj_check_type(o,&lv_label_class) && !strcmp(lv_label_get_text(o),text)) return o;
+    for(int i=(int)lv_obj_get_child_count(o)-1;i>=0;i--){ lv_obj_t *f=find(lv_obj_get_child(o,i),text); if(f) return f; }
+    return NULL;
+}
+/* scrolls a list until the row is comfortably on screen, then taps it */
+static void tap_row(const char *name){
+    for(int tries=0;tries<30;tries++){
+        lv_obj_t *l=find(lv_screen_active(),name);
+        if(!l) break;
+        lv_area_t a; lv_obj_get_coords(l,&a); int y=(a.y1+a.y2)/2;
+        if(y>=85 && y<=255){ tap(180,y); return; }
+        if(y>255) swipe(180,220,180,150); else swipe(180,130,180,200);
+        run(600);
+    }
+    printf("FAIL no row '%s'\n",name); exit(1);
+}
 static void shot(const char *name){ lv_obj_invalidate(lv_screen_active()); lv_refr_now(NULL); char f[64]; snprintf(f,sizeof f,"%s.raw",name); FILE *o=fopen(f,"wb"); fwrite(fb,2,360*360,o); fclose(o); }
 
 /* stubs that record what the screen asked for */
-void net_send_text(const char *t){ printf("send_text: '%s'\n",t); }
+static char calls[4096];
+static int failures;
+static void note(const char *fmt, ...){
+    va_list a; va_start(a,fmt); size_t n=strlen(calls); vsnprintf(calls+n,sizeof calls-n,fmt,a); va_end(a);
+    strncat(calls,"; ",sizeof calls-strlen(calls)-1);
+}
+/* Checks what has been asked for since the last check. "" means nothing at all. */
+static void expect(const char *what, const char *wanted){
+    bool ok = wanted[0] ? strstr(calls,wanted)!=NULL : !calls[0];
+    if(!ok){ failures++; printf("FAIL %s: wanted '%s', got '%s'\n",what,wanted,calls); }
+    else printf("ok   %s\n",what);
+    calls[0]=0;
+}
+prefs_t prefs = PREFS_DEFAULT;
+static bool ts, boot;
+static int bright;
+void net_save_prefs(void){ note("save"); }
+void net_send_text(const char *t){ note("send_text '%s'",t); }
 void net_send_voice(int16_t *s,size_t n){ (void)n; free(s); }
-void net_set_tailscale(bool on){ printf("set_tailscale: %d\n",on); }
-bool net_tailscale_enabled(void){ return false; }
-void net_scan_wifi(void){ printf("scan_wifi\n"); }
-void net_join_wifi(const char *s,const char *p){ printf("join: '%s' '%s'\n",s,p); }
-void net_toggle_home(const char *s){ printf("toggle_home: %s\n",s); }
-void net_load_threads(void){ printf("load_threads\n"); }
-void net_select_thread(const char *i){ printf("select_thread: '%s'\n",i); }
-void audio_start(void){ printf("audio_start\n"); }
-void audio_stop(bool s){ printf("audio_stop: %d\n",s); }
+void net_replay(void){ note("replay"); }
+void net_send_brain(void){ note("brain %d",prefs.brain); }
+void net_set_tailscale(bool on){ ts=on; note("tailscale %d",on); }
+bool net_tailscale_enabled(void){ return ts; }
+void net_scan_wifi(void){ note("scan"); }
+void net_join_wifi(const char *s,const char *p){ note("join '%s' '%s'",s,p); }
+void net_toggle_home(const char *s){ note("toggle_home '%s'",s); }
+void net_forget_wifi(const char *s){ note("forget '%s'",s); }
+void net_load_chats(int offset){ note("load_chats %d",offset); }
+void net_select_thread(const char *i){ note("select '%s'",i); }
+void audio_start(bool tapped){ note("audio_start %d",tapped); }
+void audio_stop(bool s){ note("audio_stop %d",s); }
+void audio_hush(void){ note("hush"); }
+void audio_chime(void){ note("chime"); }
 float audio_level(void){ return (now/60)%5/5.0f; }
-void audio_hush(void){ printf("audio_hush\n"); }
-static bool speak_on=true, boot=false;
-bool net_speak_enabled(void){ return speak_on; }
-void net_set_speak(bool on){ speak_on=on; printf("set_speak: %d\n",on); }
+int bsp_display_brightness_set(int p){ bright=p; return 0; }
+void esp_restart(void){ note("restart"); }
 int bsp_user_button_init(void){ return 0; }
 int bsp_button_get_pressed(int b, bool *p){ (void)b; *p=boot; return 0; }
 static void press(int ms){ boot=true; run(ms); boot=false; run(300); }
+
+static const char ssids[9][33]={"MyHomeWiFi","Cafe Guest","My phone","A very long network name that will not fit","Office","Library","Flat 12","Airport Free","Printer-setup"};
+static const bool saved[9]={1,0,1}, home_net[9]={1,0,0};
+static void give_wifi(void){ ui_wifi_list(ssids,saved,home_net,9); run(300); }
+static void give_chats(int offset, bool more){
+    static const char *const names[5]={"Invoice export","Website copy","Trip plan","Bug in login","Release notes for the autumn update"};
+    char ids[CHAT_PAGE][64], titles[CHAT_PAGE][48], ages[CHAT_PAGE][8]; bool cur[CHAT_PAGE];
+    for(int i=0;i<CHAT_PAGE;i++){ int n=offset+i; snprintf(ids[i],64,"id-%d",n); snprintf(titles[i],48,"%s",names[n%5]);
+        snprintf(ages[i],8,n?"%d h":"now",n); cur[i]=n==0; }
+    ui_chats(ids,titles,ages,cur,CHAT_PAGE,offset,more); run(200);
+}
+#define REPLY "All 42 tests pass. I fixed the date bug and put it on a new branch."
 
 int main(void){
     lv_init(); lv_tick_set_cb(tick);
@@ -47,45 +108,119 @@ int main(void){
     lv_display_set_buffers(d,buf,NULL,sizeof buf,LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(d,flush);
     lv_indev_t *in=lv_indev_create(); lv_indev_set_type(in,LV_INDEV_TYPE_POINTER); lv_indev_set_read_cb(in,read_cb);
-    ui_init(); run(200);
-    ui_status("MyHomeWiFi");
-    ui_chat(PET_IDLE,""); run(1500); shot("00_idle");
-    ui_chat(PET_HAPPY,"All 42 tests pass now. I fixed the date parsing bug in the invoice export and committed it on a new branch.");
-    run(1800); shot("01_reply");
-    tap(180,104); run(1500); shot("01b_tapped_away");   /* tap the orb: message put away */
-    tap(180,164); run(1500); shot("01c_tapped_back");
-    run(46000); shot("01d_after_45s");
-    ui_chat(PET_HAPPY,"All 42 tests pass now."); ui_speaking(true); run(900); shot("01e_speaking"); ui_speaking(false);
-    tap(272,72); run(300); shot("01f_speaker_off"); tap(272,72); run(100);
-    printf("-- BOOT tap on home\n"); press(100); shot("01g_boot_tap");
-    printf("-- BOOT tap in settings\n"); tap(108,298); run(300); press(100); shot("01h_back_from_settings");
-    printf("-- BOOT hold in settings\n"); tap(108,298); run(300); boot=true; run(700); shot("01i_boot_hold"); boot=false; run(300);
-    px=180;py=308;down=true; run(900); shot("02_listening"); down=false; run(200);
-    ui_confirm("Please run the tests again and tell me if anything fails."); run(300); shot("03_confirm");
-    tap(236,289); run(200);                       /* Send */
-    tap(252,298); run(300); shot("04_quick");     /* keyboard button */
-    tap(180,84); run(300); shot("05_keyboard");   /* Type it */
-    tap(36,140); tap(180,230); tap(180,230);      /* some letters */
-    shot("06_typed");
-    /* find OK key: bottom row, right side */
-    tap(282,272); run(200); shot("07_after_ok");
-    tap(108,298); run(300); shot("08_settings");   /* gear */
-    tap(266,89); run(300);                        /* switch */
-    ui_tailscale(true,"Sign in: scan the code"); run(100); shot("09_switch_on");
-    ui_login_qr("https://login.tailscale.com/a/0123456789abcdef"); run(300); shot("10_qr");
-    tap(180,322); run(300);                       /* close */
-    tap(108,298); run(300); tap(180,178); run(300);/* gear, Wi-Fi */
-    static const char ss[4][33]={"MyHomeWiFi","Cafe Guest","A very long network name 5GHz","Phone hotspot"};
-    static const bool sv[4]={true,false,false,true}, hm[4]={true,false,false,false};
-    ui_wifi_list(ss,sv,hm,4); run(300); shot("11_wifi");
-    tap(180,136); run(300); shot("12_password");  /* second network */
-    tap(36,140); tap(282,272); run(300);
-    tap(108,298); run(300); tap(180,236); run(300);/* gear, Chats */
-    static const char ids[2][64]={"a","b"}; static const char tt[2][48]={"Pablo chat","Fix the invoice export"}; static const bool cur[2]={true,false};
-    ui_thread_list(ids,tt,cur,2); run(300); shot("13_chats");
-    tap(180,136); run(300);                       /* second row */
-    ui_chat(PET_THINK,"You: run the tests\n\nThinking..."); run(500); shot("14_thinking");
-    ui_chat(PET_SAD,"This isn't your home Wi-Fi. Turn on Tailscale in settings."); run(300); shot("15_error");
-    puts("done");
-    return 0;
+    ui_init(); run(300);
+    ui_status("MyHomeWiFi"); ui_clock(14*3600+32*60); ui_battery(72); run(1500); shot("01_home"); calls[0]=0;
+
+    /* talk: tap Pablo, tap again when done */
+    tap(180,164); run(1200); shot("02_listening"); expect("tap Pablo starts listening","audio_start 1");
+    tap(180,164); run(900); shot("03_transcribing"); expect("tap again sends it","audio_stop 1");
+    ui_confirm("Run the tests again and tell me if anything fails."); run(400); shot("04_confirm");
+    tap(242,276); run(1200); shot("05_thinking"); expect("Send","send_text 'Run the tests again");
+    ui_reply(REPLY,true); run(1500); shot("06_reply");
+    tap(122,290); expect("Again replays","replay");
+    ui_speaking(true); run(700); shot("07_speaking"); tap(180,76); expect("tap Pablo stops him speaking","hush"); ui_speaking(false); run(200);
+    tap(238,290); expect("mic answers","audio_start 1");
+    tap(180,320); expect("X cancels listening","audio_stop 0");
+
+    tap(180,164); run(200); calls[0]=0; swipe_right(); expect("swipe right cancels listening","audio_stop 0");
+    ui_confirm("Delete everything."); run(400); calls[0]=0; tap(118,276); run(300); expect("Cancel sends nothing","");
+
+    ui_ask("Should I push the changes to GitHub?"); run(1500); shot("08_ask");
+    tap(242,288); expect("Yes","send_text 'Yes, go ahead.'");
+    ui_ask("Should I push the changes to GitHub?"); run(400); tap(118,288); expect("No","send_text 'No.'");
+    ui_clear(); run(300); calls[0]=0;
+
+    /* quick controls */
+    swipe(180,110,180,290); shot("09_quick"); expect("swipe down only opens quick controls","");
+    tap(122,100); expect("sound off","hush");
+    if(prefs.replies!=REPLY_TEXT){ failures++; puts("FAIL sound toggle"); }
+    tap(122,100); tap(238,100); if(prefs.mic){ failures++; puts("FAIL mic toggle"); }
+    run(300); shot("10_quick_muted");
+    tap(180,320); calls[0]=0; tap(180,164); run(800); shot("11_muted_note"); expect("muted mic does not record","");
+    swipe(180,150,180,330); tap(238,100); tap(238,214); run(400); shot("12_say"); expect("unmute, then Type","save");
+    tap_row("Yes, go ahead"); expect("quick reply Yes","send_text 'Yes, go ahead.'");
+    ui_clear(); run(300);
+
+    swipe(180,290,180,90); calls[0]=0; tap(180,95); run(400); shot("13_keyboard");
+    tap(36,140); tap(36,140); swipe_right(); expect("swipe right leaves the keyboard","");
+    swipe_right(); ui_clear(); run(300);
+
+    /* chats: rows, then more as you scroll */
+    tap(248,296); expect("chats button loads the first page","load_chats 0");
+    give_chats(0,true); shot("14_chats");
+    swipe(180,250,180,80); expect("scrolling to the end asks for older ones","load_chats 8");
+    give_chats(8,true); swipe(180,250,180,80); swipe(180,250,180,80); shot("15_chats_scrolled"); calls[0]=0;
+    give_chats(16,false); swipe(180,100,180,260); for(int i=0;i<8;i++) swipe(180,100,180,260);
+    calls[0]=0; tap(180,95); expect("New chat","select ''");
+    ui_clear(); run(300);
+    tap(248,296); give_chats(0,false); calls[0]=0; tap(180,163); expect("open a chat","select 'id-0'");
+    ui_reply("Here is where we were.",false); run(600); shot("16_opened_chat");
+    swipe_right(); calls[0]=0;
+
+    /* settings */
+    tap(112,296); run(300); shot("17_settings");
+    tap_row("Tailscale"); expect("Tailscale on","tailscale 1");
+    ui_tailscale(true,"Sign in: scan the code"); run(100); shot("18_tailscale_on");
+    ui_login_qr("https://login.tailscale.com/a/0123456789abcdef"); run(400); shot("19_qr");
+    tap(180,322); run(300); ui_tailscale(true,"Connected: 100.64.0.1"); run(100);
+    tap_row("Volume"); run(300); shot("20_volume"); tap(122,232); tap(122,232); run(200);
+    if(prefs.volume!=60){ failures++; printf("FAIL volume %d\n",prefs.volume); }
+    tap(238,232); if(prefs.volume!=70){ failures++; printf("FAIL volume %d\n",prefs.volume); }
+    swipe_right(); run(200); calls[0]=0;
+    tap_row("Replies"); if(prefs.replies!=REPLY_TEXT){ failures++; puts("FAIL replies row"); }
+    tap_row("Replies"); if(prefs.replies!=REPLY_VOICE){ failures++; puts("FAIL replies voice"); }
+    swipe_right(); ui_reply(REPLY,true); run(1500); shot("21_voice_only"); swipe_right(); prefs.replies=REPLY_BOTH;
+    tap(112,296); run(200);
+    tap_row("Screen"); run(300); shot("22_screen"); tap(122,182); if(prefs.brightness!=70 || bright!=70){ failures++; printf("FAIL brightness %d\n",prefs.brightness); }
+    tap(180,262); if(prefs.rest!=2){ failures++; printf("FAIL rest time %d\n",prefs.rest); } prefs.rest=1;
+    swipe_right(); calls[0]=0;
+    tap_row("Brain"); expect("Brain","brain 1");
+    shot("23_settings_end");
+    tap_row("About"); run(400); shot("24_about");
+    swipe_right(); run(300);
+    tap_row("Colour"); run(300); if(prefs.colour!=1){ failures++; printf("FAIL colour %d\n",prefs.colour); }
+    shot("25_amber_settings");
+    swipe_right(); run(1200); shot("26_amber_home"); prefs.colour=0;
+    ui_reply("This is a much longer answer. It goes on about the failing test, what caused it, how the date "
+             "parsing was changed, which files were touched and what still needs a look before merging.",true);
+    run(1200); swipe(180,200,180,130); run(600); shot("27_long_reply_scrolled"); swipe_right(); calls[0]=0;
+    tap(112,296); run(200);
+
+    /* Wi-Fi */
+    calls[0]=0; swipe(180,100,180,260); tap_row("Wi-Fi"); expect("Wi-Fi scans","scan"); run(200); shot("26_wifi_looking");
+    give_wifi(); shot("27_wifi");
+    tap(212,34); expect("rescan at the top","scan"); give_wifi();
+    hold(180,103,900); run(300); shot("28_network"); expect("holding a saved network does not join","");
+    tap(118,176); expect("Make/Not home","toggle_home 'MyHomeWiFi'");
+    give_wifi(); hold(180,103,900); tap(242,176); expect("Forget","forget 'MyHomeWiFi'");
+    give_wifi(); tap(180,173); run(400); shot("29_password"); expect("unsaved network asks for a password","");
+    swipe_right(); run(300); tap(180,103); expect("saved network joins","join 'MyHomeWiFi' ''");
+    ui_note(PET_IDLE,"Wi-Fi connected."); run(800); shot("30_connected");
+    run(9000); shot("31_note_gone");
+
+    /* errors, BOOT button, resting */
+    ui_note(PET_SLEEP,"This isn't your home Wi-Fi. Turn on Tailscale in settings."); run(900); shot("32_offline");
+    press(100); run(300); calls[0]=0;
+    boot=true; run(900); shot("33_boot_hold"); boot=false; run(400); expect("holding BOOT records, letting go sends","audio_stop 1");
+    ui_clear(); run(300); calls[0]=0;
+    tap(112,296); press(120); expect("tapping BOOT throws the sound away","audio_stop 0");
+    run(61000); shot("34_rest");
+    if(bright>=prefs.brightness){ failures++; puts("FAIL rest does not dim"); }
+    tap(180,200); run(1500); shot("35_woken"); if(bright!=prefs.brightness){ failures++; puts("FAIL wake brightness"); }
+    ui_reply(REPLY,true); run(61000); ui_reply("A newer reply arrived while resting.",true); run(1500); shot("36_woken_by_reply");
+
+    /* edge cases */
+    swipe_right(); run(200); tap(180,164); run(300); ui_reply("Arrived while you were talking.",true); run(900);
+    shot("37_reply_while_listening");
+    if(!find(lv_screen_active(),"Listening...")){ failures++; puts("FAIL a reply repainted the Listening screen"); }
+    swipe_right(); run(300);
+    if(!find(lv_screen_active(),"Arrived while you were talking.")){ failures++; puts("FAIL the reply is lost after cancelling"); }
+    swipe_right(); run(61000); ui_note(PET_SLEEP,"I can't reach your Mac. Is the bridge running?"); run(500);
+    if(!find(lv_screen_active(),"Tap to wake")){ failures++; puts("FAIL going offline woke the screen"); }
+    calls[0]=0; boot=true; run(900); expect("holding BOOT talks from rest","audio_start 0");
+    if(!find(lv_screen_active(),"Let go when done")){ failures++; puts("FAIL no Listening screen from rest"); }
+    boot=false; run(400); expect("letting go sends","audio_stop 1");
+
+    printf(failures?"%d FAILURES\n":"all checks passed\n",failures);
+    return failures!=0;
 }

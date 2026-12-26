@@ -19,6 +19,9 @@ const DEFAULT_PROJECT = resolve(HERE, '..', '..', 'pet-home');
 const MAX_AUDIO_BYTES = 16000 * 2 * 30; // 30 s of 16 kHz mono PCM16
 const MAX_SPEECH_BYTES = 16000 * 2 * 60; // Pablo speaks at most a minute
 const DEFAULT_MODEL = 'claude-haiku-5-5'; // quick answers for short chats
+// What the pet's "Brain" setting can choose. Only new chats take it.
+const BRAINS = { haiku: DEFAULT_MODEL, sonnet: 'claude-sonnet-5-6', opus: 'claude-opus-5-6' };
+const PAGE = 8; // chats sent to the pet at a time
 const SAY_BIN = process.env.SAY_BIN || '/usr/bin/say';
 const VOICE_DIR = process.env.PET_VOICE_DIR || resolve(HERE, '..', '..', 'tools', 'voice');
 const GEORGE = 'George'; // Kokoro's British male voice, the default once installed
@@ -171,15 +174,33 @@ async function latestAssistantText() {
   return forScreen(last?.text || 'The agent has a question. Open T3 Code to see it.');
 }
 
-async function listThreads() {
+/** How long ago, short enough for a list on a small screen. */
+export function age(iso, now = Date.now()) {
+  const minutes = Math.floor((now - Date.parse(iso)) / 60_000);
+  if (!(minutes >= 1)) return 'now';
+  if (minutes < 60) return `${minutes} m`;
+  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h`;
+  return `${Math.floor(minutes / 1440)} d`;
+}
+
+async function allThreads() {
   const result = await t3(['thread', 'list', '--project', config.project, '--json']);
   const threads = parseJson(result.out);
   if (result.code !== 0 || !Array.isArray(threads)) throw new HttpError(502, t3Error(result));
-  return threads.slice(0, 8).map((t) => ({
-    id: t.threadId,
-    title: forScreen(t.title, 40),
-    current: t.threadId === config.threadId,
-  }));
+  return threads;
+}
+
+const forPet = (t) => ({
+  id: t.threadId,
+  title: forScreen(t.title, 40),
+  age: age(t.updatedAt),
+  current: t.threadId === config.threadId,
+});
+
+/** One page of chats, newest first; the pet asks for more as you scroll. */
+async function listThreads(offset = 0) {
+  const threads = await allThreads();
+  return { threads: threads.slice(offset, offset + PAGE).map(forPet), more: threads.length > offset + PAGE };
 }
 
 async function selectThread(id) {
@@ -190,7 +211,7 @@ async function selectThread(id) {
     update({ state: 'idle', title: 'New chat', you: '', reply: '' });
     return;
   }
-  const found = (await listThreads()).find((t) => t.id === id);
+  const found = (await allThreads()).map(forPet).find((t) => t.id === id);
   if (!found) throw new HttpError(404, 'That chat is not in Pablo\'s project.');
   config.threadId = id;
   saveConfig(config);
@@ -425,12 +446,26 @@ async function readJson(req) {
 
 async function route(req) {
   const path = req.url.split('?')[0];
-  if (req.method === 'GET' && path === '/v1/state') return chat;
+  if (req.method === 'GET' && path === '/v1/state') {
+    const d = new Date(); // the pet has no clock of its own until we tell it the local time
+    return { ...chat, clock: d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() };
+  }
+  if (req.method === 'POST' && path === '/v1/model') {
+    const { model } = await readJson(req);
+    if (!Object.hasOwn(BRAINS, model)) throw new HttpError(400, 'Unknown model.');
+    if (config.provider !== 'claudeAgent') throw new HttpError(409, 'This project does not use Claude.');
+    config.model = BRAINS[model];
+    saveConfig(config);
+    return chat;
+  }
   if (req.method === 'GET' && path === '/v1/speech') {
     if (chat.state === 'thinking' || !chat.reply) throw new HttpError(404, 'Nothing to say.');
     return speak(chat.reply);
   }
-  if (req.method === 'GET' && path === '/v1/threads') return { threads: await listThreads() };
+  if (req.method === 'GET' && path === '/v1/threads') {
+    const offset = Number(new URL(req.url, 'http://pet').searchParams.get('offset')) || 0;
+    return listThreads(Math.max(0, Math.floor(offset)));
+  }
   if (req.method === 'POST' && path === '/v1/thread') {
     await selectThread((await readJson(req)).id);
     return chat;

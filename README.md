@@ -6,15 +6,17 @@ small bridge program on your Mac over home Wi-Fi, or over Tailscale when you are
 
 ![Pablo's screens, drawn by the simulator](t3-pet/docs/screens.png)
 
-> **Version 0.3.0.** Runs on the real board: screen, Wi-Fi, voice chat, spoken replies and the
-> BOOT button work. Tailscale is not tested yet. See [CHANGELOG.md](CHANGELOG.md).
+> **Version 0.4.0, PabloOS 2.** The redesigned screens pass the simulator and start up on the real
+> board; the new touch controls and sounds have not all been tried by hand yet. See
+> [CHANGELOG.md](CHANGELOG.md).
 
 ## Where to look
 
 | File | What is in it |
 |---|---|
 | [t3-pet/README.md](t3-pet/README.md) | Set up, daily use, safety, troubleshooting, how it works |
-| [t3-pet/docs/pablo-os.html](t3-pet/docs/pablo-os.html) | The PabloOS design: buttons, screens, settings, build order (open in a browser) |
+| [t3-pet/docs/pablo-os-2.html](t3-pet/docs/pablo-os-2.html) | The current design; open in a browser and click through it |
+| [t3-pet/docs/pablo-os.html](t3-pet/docs/pablo-os.html) | The first PabloOS design |
 | [t3-pet/docs/pablo-designs.html](t3-pet/docs/pablo-designs.html) | The four looks we chose from |
 | [CHANGELOG.md](CHANGELOG.md) | What each version contains |
 

@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PabloOS 2, design proposal</title>
+<style>
+  :root { --bg:#10151a; --text:#e8fbff; --muted:#7fa6b8; --accent:#00e5ff; --panel:#0e2430; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--text); font:15px/1.5 -apple-system, Montserrat, sans-serif; padding:28px 20px 60px; }
+  main { max-width:1180px; margin:0 auto; }
+  h1 { font-size:24px; } h2 { font-size:17px; margin:36px 0 12px; }
+  p, li { color:var(--muted); } b { color:var(--text); } ul { padding-left:18px; }
+  .try { display:flex; gap:32px; flex-wrap:wrap; align-items:flex-start; margin-top:22px; }
+  .notes { flex:1; min-width:280px; }
+  .screen { position:relative; width:360px; height:360px; border-radius:50%; overflow:hidden; background:#000;
+            box-shadow:0 0 0 6px #23303a; user-select:none; touch-action:none; flex:none; text-align:center; }
+  .screen canvas { position:absolute; left:0; top:0; pointer-events:none; }
+  .screen div, .screen span { position:absolute; }
+  .t { left:0; width:360px; pointer-events:none; }
+  .btn { cursor:pointer; color:var(--text); }
+  .screen .ring { display:flex; align-items:center; justify-content:center; border-radius:50%;
+                  border:2px solid rgba(0,229,255,.55); font-size:17px; font-weight:600; font-style:normal; }
+  .btn:active .ring { background:#005c70; }
+  .screen .cap { font-size:13px; color:var(--muted); }
+  .targets .btn { outline:1px dashed #ffb547; outline-offset:-1px; }
+  .screen .list { left:0; width:360px; overflow-y:auto; scrollbar-width:none;
+                  -webkit-mask:linear-gradient(transparent,#000 14px,#000 calc(100% - 30px),transparent); }
+  .list::-webkit-scrollbar { display:none; }
+  .screen .list .row { position:relative; display:flex; align-items:center; gap:16px; width:272px; height:70px; margin:0 auto 6px; padding:0 12px; }
+  .screen .list .row > * { position:static; }
+  .screen .list .row .ring { flex:none; width:46px; height:46px; }
+  .screen .list p { padding:4px 0 30px; font-size:14px; }
+  .gallery { display:grid; grid-template-columns:repeat(auto-fill, 250px); gap:26px 24px; justify-content:start; }
+  figure { width:250px; } figure .wrap { width:250px; height:250px; padding:5px 0 0 5px; }
+  figure .screen { transform:scale(.667); transform-origin:0 0; pointer-events:none; }
+  figcaption { margin-top:6px; color:var(--muted); font-size:13px; text-align:center; }
+  label { cursor:pointer; color:var(--muted); display:block; margin-top:14px; text-align:center; }
+  table { border-collapse:collapse; width:100%; } td, th { border-bottom:1px solid #23303a; padding:7px 10px; text-align:left; vertical-align:top; }
+  th { color:var(--text); } td { color:var(--muted); }
+  #live.real { width:47mm; height:47mm; } #live.real > .inner { transform:scale(calc(47mm / 360px)); }
+  .inner { position:absolute; left:0; top:0; width:360px; height:360px; transform-origin:0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>PabloOS 2: bigger, simpler, friendlier</h1>
+  <p>A proposal to try before anything changes on the board. Click and drag as if it were your finger.</p>
+
+  <div class="try">
+    <div>
+      <div class="screen" id="live"><div class="inner"></div></div>
+      <label><input type="checkbox" id="real"> roughly real size (to judge the buttons)</label>
+      <label><input type="checkbox" id="targets"> show where you can touch</label>
+    </div>
+    <div class="notes">
+      <ul>
+        <li><b>Tap Pablo to talk</b>, tap again when done. No microphone button.</li>
+        <li><b>One button style everywhere:</b> a small blue ring to look at, a much larger area to touch.</li>
+        <li><b>Words stay only where an icon is not enough,</b> such as Send, Cancel, Yes, No and the names in lists.</li>
+        <li><b>Back, three ways:</b> swipe right anywhere, tap the whole bottom slice, or tap the BOOT button.</li>
+        <li><b>Swipe down:</b> quick controls (sound, microphone, brightness, type).</li>
+        <li><b>Swipe up:</b> quick replies and the keyboard.</li>
+        <li><b>Lists scroll without pages:</b> drag them. A half-shown row and a bar on the right show there is more.</li>
+        <li><b>Wi-Fi:</b> tap the top of the screen to scan again.</li>
+        <li>Every touch target is about 9 mm or more. Today's Back button is about 5 mm tall.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>All screens</h2>
+  <div class="gallery" id="gallery"></div>
+
+  <h2>Settings on offer</h2>
+  <p>Chats also scroll on and on. Today the bridge only sends the 8 newest, so that needs a bridge change too.</p>
+  <table>
+    <tr><th>Setting</th><th>Choices</th><th>Needs</th></tr>
+    <tr><td>Wi-Fi, Tailscale</td><td>Scan again, endless scrolling, forget a network</td><td>Board</td></tr>
+    <tr><td>Volume</td><td>Big − and +, ring shows the level</td><td>Board</td></tr>
+    <tr><td>Replies</td><td>Voice and text, text only, voice only</td><td>Board</td></tr>
+    <tr><td>Microphone</td><td>On / muted</td><td>Board</td></tr>
+    <tr><td>Check words first</td><td>On / off (off sends as soon as you finish)</td><td>Board</td></tr>
+    <tr><td>Stop when I'm quiet</td><td>On / off (no second tap needed)</td><td>Board</td></tr>
+    <tr><td>Sounds</td><td>A chime when listening starts and ends, and when a reply arrives</td><td>Board</td></tr>
+    <tr><td>Brightness, rest screen</td><td>10–100; 30 s, 1 min, 5 min, never</td><td>Board</td></tr>
+    <tr><td>Colour</td><td>Cyan, amber, violet, green</td><td>Board</td></tr>
+    <tr><td>Brain</td><td>Haiku (quick), Sonnet, Opus, for new chats</td><td>Board and bridge</td></tr>
+    <tr><td>About</td><td>Battery, network, version, restart</td><td>Board</td></tr>
+  </table>
+</main>
+
+<script>
+"use strict";
+const TAU = Math.PI * 2;
+const HUE = { idle:[0,229,255], listen:[130,255,240], think:[60,160,255], ask:[255,181,71] };
+const rnd = (i, k) => { const x = Math.sin(i * 91.7 + k * 17.3) * 43758.5453; return x - Math.floor(x); };
+
+function orb(g, t, cx, cy, s, rgb, speed) {
+  const col = a => `rgba(${rgb},${a})`, k = t * speed;
+  const glow = (r, a) => { const gr = g.createRadialGradient(cx, cy, 0, cx, cy, r); gr.addColorStop(0, col(a)); gr.addColorStop(1, col(0)); g.fillStyle = gr; g.fillRect(cx - r, cy - r, r * 2, r * 2); };
+  glow(110 * s, .18);
+  for (let i = 0; i < 190; i++) {
+    const u = rnd(i, 1) * 2 - 1, v = rnd(i, 2) * TAU + k * .35, r = 66 + rnd(i, 3) * 38, q = Math.sqrt(1 - u * u);
+    const x = r * q * Math.cos(v), y = r * u, z = r * q * Math.sin(v), d = (z + 105) / 210;
+    g.fillStyle = col(.2 + d * .75); g.beginPath(); g.arc(cx + x * s, cy + y * s, (.6 + d * 1.5) * Math.max(s, .6), 0, TAU); g.fill();
+  }
+  [[96, .35, 1.1], [84, -.9, -1.4], [68, 1.3, 1.9]].forEach(([r, roll, sp]) => {
+    g.strokeStyle = col(.45); g.lineWidth = 5 * s;
+    for (let a = 0; a < 3; a++) { g.beginPath(); g.ellipse(cx, cy, r * s, r * s * .55, roll, k * sp + a * 2.1, k * sp + a * 2.1 + 1.4); g.stroke(); }
+  });
+  glow(46 * s, .9); g.fillStyle = "#ebffff"; g.beginPath(); g.arc(cx, cy, 10 * s, 0, TAU); g.fill();
+}
+
+// ---- icons (the board would draw these in one colour, like this)
+const ICONS = {
+  gear: '<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="6.5"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.1M4 12h.1M4 18h.1"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  send: '<path d="M3 11L21 3l-7 18-3-8z"/>', check: '<path d="M5 13l4.5 4.5L19 7"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
+  again: '<path d="M20 12a8 8 0 1 1-2.5-5.8M19 2.5V7h-4.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>',
+  chat: '<path d="M4 5h16v11H10l-5 4v-4H4z"/>',
+  wifi: '<path d="M2.5 9a14 14 0 0 1 19 0M6 13a9 9 0 0 1 12 0M9.5 16.5a4 4 0 0 1 5 0M12 20h.1"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+  volume: '<path d="M4 9.5h3.5L13 5v14l-5.5-4.5H4zM16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',
+  keys: '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.1M10 10h.1M14 10h.1M18 10h.1M8 14.5h8"/>',
+  play: '<path d="M7 5l12 7-12 7z"/>', stop: '<rect x="6" y="6" width="12" height="12" rx="1"/>',
+  quiet: '<path d="M4 11v2M8 8v8M12 4v16M16 8v8M20 11v2"/>',
+  bell: '<path d="M6 17v-6a6 6 0 0 1 12 0v6l1.5 2h-15zM10 21.5h4"/>',
+  drop: '<path d="M12 3s6.5 6.5 6.5 11a6.5 6.5 0 0 1-13 0C5.5 9.5 12 3 12 3z"/>',
+  spark: '<path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.1"/>',
+};
+const svg = (name, size = 24) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
+
+// ---- building blocks, all in the board's 360 x 360 pixels
+let go = () => {};
+function add(root, cls, css, html) {
+  const e = document.createElement("div"); e.className = cls; e.style.cssText = css; if (html) e.innerHTML = html; root.appendChild(e); return e;
+}
+const text = (root, y, s, size = 16, color = "var(--text)", space = 0) =>
+  add(root, "t", `top:${y}px;font-size:${size}px;color:${color};letter-spacing:${space}px;line-height:1.3`, s);
+// An invisible area that can be pressed.
+function area(root, x, y, w, h, to) {
+  const a = add(root, "btn", `left:${x}px;top:${y}px;width:${w}px;height:${h}px`);
+  if (to) a.addEventListener("click", ev => { ev.stopPropagation(); go(to); });
+  return a;
+}
+// The one kind of button: a small ring to look at, a much larger area to touch.
+function ring(root, [x, y, w, h], [cx, cy], content, to, { d = 48, word } = {}) {
+  const a = area(root, x, y, w, h, to);
+  add(a, "ring", `left:${cx - x - d / 2}px;top:${cy - y - d / 2}px;width:${d}px;height:${d}px`, content);
+  if (word) add(a, "cap", `left:${cx - x - 60}px;width:120px;top:${cy - y + d / 2 + 3}px`, word);
+  return a;
+}
+// The whole bottom slice goes back.
+const back = (root, to, name = "back") => ring(root, [0, 288, 360, 72], [180, 320], svg(name, 22), to, { d: 44 });
+
+// A list that scrolls as far as it goes, with a bar on the right showing where you are.
+function list(root, items, top = 56, foot = "", more = null) {
+  const box = add(root, "list", `top:${top}px;height:${288 - top}px`);
+  const fill = fresh => fresh.forEach(([icon, name, value, to]) => {
+    const row = add(box, "btn row", "", `<i class="ring">${svg(icon, 22)}</i><span style="flex:1;text-align:left;font-size:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${name}</span><span style="color:var(--muted);font-size:15px">${value}</span>`);
+    if (to) row.addEventListener("click", ev => { ev.stopPropagation(); go(to); });
+  });
+  fill(items);
+  if (foot) { const f = document.createElement("p"); f.textContent = foot; box.appendChild(f); }
+  add(root, "", "left:347px;top:136px;width:4px;height:88px;border-radius:2px;background:rgba(232,251,255,.12)");
+  const thumb = add(root, "", "left:347px;top:136px;width:4px;height:26px;border-radius:2px;background:var(--text)");
+  box.addEventListener("scroll", () => {
+    const room = box.scrollHeight - box.clientHeight;
+    thumb.style.top = 136 + 62 * (room ? box.scrollTop / room : 0) + "px";
+    if (more && box.scrollTop > room - 120) fill(more());
+  });
+  return box;
+}
+
+const NETWORKS = [["MyHomeWiFi", "home"], ["Cafe Guest", ""], ["My phone", "saved"], ["Office", ""], ["Library", ""],
+  ["Flat 12", ""], ["Airport Free", ""], ["Printer-setup", ""], ["TP-Link_4F", ""]].map(([n, v]) => ["wifi", n, v, "say"]);
+let older = 0;
+const chatRows = count => Array.from({ length: count }, () => ["chat", ["Invoice export", "Website copy", "Trip plan", "Bug in login", "Release notes"][older % 5], `${++older} d`, "reply"]);
+
+const head = (r, word, color) => { text(r, 18, "PABLO", 14, "var(--text)", 6); text(r, 38, word, 16, color); };
+const talk = (r, to) => area(r, 78, 68, 204, 188, to);
+
+const SCREENS = {
+  home: { name: "Home: tap Pablo to talk", orb: [180, 164, .92, "idle"], down: "quick", up: "say", draw(r) {
+    head(r, "MyHomeWiFi", "var(--accent)");
+    talk(r, "listen");
+    text(r, 236, "Tap me to talk", 16, "var(--muted)");
+    ring(r, [47, 252, 130, 88], [112, 296], svg("gear"), "settings");
+    ring(r, [183, 252, 130, 88], [248, 296], svg("list"), "chats");
+  } },
+  listen: { name: "Listening: tap Pablo when done", orb: [180, 164, .95, "listen"], swipe: "home", draw(r) {
+    head(r, "Listening…", "#82fff0");
+    talk(r, "confirm");
+    text(r, 256, "Tap me when done", 17);
+    back(r, "home", "x");
+  } },
+  confirm: { name: "Check what you said", swipe: "home", draw(r) {
+    text(r, 34, "Send this?", 16, "var(--muted)");
+    text(r, 108, "Run the tests again and<br>tell me if anything fails.", 21);
+    ring(r, [0, 224, 180, 136], [118, 276], svg("x"), "home", { d: 54, word: "Cancel" });
+    ring(r, [180, 224, 180, 136], [242, 276], svg("send"), "think", { d: 54, word: "Send" });
+  } },
+  think: { name: "Thinking", orb: [180, 164, .95, "think"], swipe: "home", draw(r) {
+    head(r, "Thinking…", "#3ca0ff");
+    talk(r, "reply");
+    text(r, 262, "Working on it", 16, "var(--muted)");
+    back(r, "home");
+  } },
+  reply: { name: "Reply: play again, or answer", orb: [180, 76, .36, "idle"], swipe: "home", draw(r) {
+    area(r, 130, 26, 100, 100, "listen");
+    text(r, 134, "All 42 tests pass. I fixed<br>the date bug and put it<br>on a new branch.", 21);
+    ring(r, [50, 240, 130, 120], [122, 290], svg("again"), "reply");
+    ring(r, [180, 240, 130, 120], [238, 290], svg("mic"), "listen");
+  } },
+  ask: { name: "Needs you: answer in one tap", orb: [180, 92, .4, "ask"], swipe: "home", draw(r) {
+    text(r, 24, "Needs you", 16, "#ffb547");
+    area(r, 130, 42, 100, 100, "listen");
+    text(r, 148, "Should I push the<br>changes to GitHub?", 21);
+    text(r, 208, "tap Pablo to say something else", 14, "var(--muted)");
+    ring(r, [0, 240, 180, 120], [118, 288], "No", "home", { d: 60 });
+    ring(r, [180, 240, 180, 120], [242, 288], "Yes", "think", { d: 60 });
+  } },
+  chats: { name: "Chats: keep scrolling for older ones", swipe: "home", draw(r) {
+    older = 0;
+    text(r, 24, "Chats", 17, "var(--muted)");
+    list(r, [["plus", "New chat", "", "home"], ["check", "Invoice export", "now", "reply"], ...chatRows(10)], 56, "", () => older < 60 ? chatRows(10) : []);
+    back(r, "home");
+  } },
+  settings: { name: "Settings: one long list", swipe: "home", draw(r) {
+    text(r, 24, "Settings", 17, "var(--muted)");
+    list(r, [["wifi", "Wi-Fi", "Home", "wifi"], ["lock", "Tailscale", "On"], ["volume", "Volume", "70", "volume"], ["chat", "Replies", "Both"],
+      ["mic", "Microphone", "On"], ["check", "Check words", "On"], ["quiet", "Quiet stop", "On"], ["bell", "Sounds", "On"], ["sun", "Screen", "80%", "rest"],
+      ["drop", "Colour", "Cyan"], ["spark", "Brain", "Haiku"], ["info", "About", "0.4"]]);
+    back(r, "home");
+  } },
+  wifi: { name: "Wi-Fi: scan again at the top", swipe: "settings", draw(r) {
+    const show = () => list(r, NETWORKS, 66, "Only 2.4 GHz networks show up.");
+    const scan = () => {
+      r.querySelectorAll(".list, .busy").forEach(e => e.remove());
+      const busy = text(r, 160, "Looking for networks…", 17, "var(--muted)");
+      busy.classList.add("busy");
+      setTimeout(() => { if (busy.isConnected) { busy.remove(); show(); } }, 900);
+    };
+    ring(r, [0, 0, 360, 64], [212, 34], svg("again", 20), null, { d: 42 })
+      .addEventListener("click", ev => { ev.stopPropagation(); scan(); });
+    add(r, "", "left:112px;top:23px;width:66px;font-size:17px;color:var(--muted);pointer-events:none", "Wi-Fi");
+    show();
+    back(r, "settings");
+  } },
+  volume: { name: "Volume", swipe: "settings", draw(r) {
+    add(r, "", "left:14px;top:14px;width:332px;height:332px;border-radius:50%;background:conic-gradient(from -135deg,var(--accent) 0 189deg,#123440 189deg 270deg,transparent 0);-webkit-mask:radial-gradient(transparent 154px,#000 155px)");
+    text(r, 64, "Volume", 17, "var(--muted)"); text(r, 96, "70", 64);
+    ring(r, [56, 176, 122, 112], [122, 232], svg("minus", 28), "volume", { d: 60 });
+    ring(r, [182, 176, 122, 112], [238, 232], svg("plus", 28), "volume", { d: 60 });
+    back(r, "settings");
+  } },
+  quick: { name: "Swipe down: quick controls", swipe: "home", up: "home", draw(r) {
+    ring(r, [62, 52, 118, 114], [122, 100], svg("volume"), "quick", { d: 58, word: "Sound on" });
+    ring(r, [180, 52, 118, 114], [238, 100], svg("mic"), "quick", { d: 58, word: "Mic on" });
+    ring(r, [62, 170, 118, 114], [122, 214], svg("sun"), "quick", { d: 58, word: "Bright" });
+    ring(r, [180, 170, 118, 114], [238, 214], svg("keys"), "say", { d: 58, word: "Type" });
+    back(r, "home", "x");
+  } },
+  say: { name: "Swipe up: quick replies", swipe: "home", draw(r) {
+    text(r, 24, "Say something", 17, "var(--muted)");
+    list(r, [["keys", "Type it", ""], ["play", "Continue", "", "think"], ["check", "Yes, go ahead", "", "think"], ["stop", "No, stop", "", "think"], ["list", "Summarize", "", "think"]]);
+    back(r, "home");
+  } },
+  rest: { name: "Resting: clock and battery", orb: [180, 112, .34, "idle"], draw(r) {
+    add(r, "", "left:8px;top:8px;width:344px;height:344px;border-radius:50%;background:conic-gradient(#1d6b76 0 72%,transparent 0);-webkit-mask:radial-gradient(transparent 165px,#000 166px)");
+    text(r, 170, "14:32", 72); text(r, 262, "Tap to wake", 16, "var(--muted)");
+    area(r, 0, 0, 360, 360, "home");
+  } },
+};
+
+// ---- drawing, moving between screens
+const drawn = [];
+function build(root, id) {
+  const s = SCREENS[id];
+  root.innerHTML = "";
+  let canvas = null;
+  if (s.orb) { canvas = document.createElement("canvas"); canvas.width = canvas.height = 360; root.appendChild(canvas); }
+  s.draw(root);
+  return { canvas, s };
+}
+const inner = document.querySelector("#live .inner");
+let current;
+go = id => { current = build(inner, id); };
+go("home");
+
+// swipes, and dragging lists
+let start = null, swiped = false;
+const live = document.getElementById("live");
+live.addEventListener("pointerdown", e => {
+  const box = e.target.closest(".list");
+  start = { x: e.clientX, y: e.clientY, box, top: box ? box.scrollTop : 0 }; swiped = false;
+});
+const zoom = () => live.getBoundingClientRect().width / 360;
+window.addEventListener("pointermove", e => {
+  if (!start || !start.box) return;
+  const dy = (e.clientY - start.y) / zoom();
+  if (Math.abs(dy) > 8) { swiped = true; start.box.scrollTop = start.top - dy; }
+});
+window.addEventListener("pointerup", e => {
+  if (!start) return;
+  const dx = e.clientX - start.x, dy = e.clientY - start.y, s = current.s, box = start.box;
+  start = null;
+  const sideways = Math.abs(dx) > Math.abs(dy);
+  const to = sideways ? (dx > 40 && s.swipe) : !box && (dy > 40 ? s.down : dy < -40 && s.up);
+  if (to) { swiped = true; go(to); }
+});
+live.addEventListener("click", e => { if (swiped) { e.stopPropagation(); swiped = false; } }, true);
+document.getElementById("targets").addEventListener("change", e => document.body.classList.toggle("targets", e.target.checked));
+const gallery = document.getElementById("gallery");
+for (const id of Object.keys(SCREENS)) {
+  const f = document.createElement("figure");
+  f.innerHTML = `<div class="wrap"><div class="screen"></div></div><figcaption>${SCREENS[id].name}</figcaption>`;
+  gallery.appendChild(f);
+  drawn.push(build(f.querySelector(".screen"), id));
+}
+
+function paint(view, t) {
+  if (!view.canvas) return;
+  const g = view.canvas.getContext("2d"), [x, y, scale, mood] = view.s.orb;
+  g.clearRect(0, 0, 360, 360);
+  orb(g, t, x, y, scale, HUE[mood], mood === "think" ? 3 : mood === "listen" ? 1.6 : 1);
+}
+drawn.forEach(v => paint(v, 3));
+(function frame(ms) { paint(current, (ms || 0) / 1000); requestAnimationFrame(frame); })();
+</script>
+</body>
+</html>

@@ -17,6 +17,7 @@ void app_main(void)
         ESP_LOGE("pet", "Screen did not start");
         return;
     }
+    net_load_prefs();
     ui_init();
     bsp_display_show();
     audio_init();

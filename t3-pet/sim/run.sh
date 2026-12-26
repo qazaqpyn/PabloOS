@@ -14,8 +14,10 @@ find "$L/src" -name '*.c' -print0 | xargs -0 -P 8 -n 8 sh -c \
   'for f in "$@"; do clang $CF -c "$f" -o "obj/$(md5 -q -s "$f").o" || exit 255; done' sh
 clang $CF -c "$F/ui.c" -o obj/ui_app.o
 clang $CF -c "$F/orb.c" -o obj/orb_app.o
+clang $CF -c "$F/icons.c" -o obj/icons_app.o
 clang $CF -c "$SIM/sim.c" -o obj/sim.o
 clang -g obj/*.o -o sim
-./sim
+./sim || status=$?
 python3 -I "$SIM/topng.py"
 echo "Wrote $SIM/out/sheet.png"
+exit ${status:-0}

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 (26 December 2026), PabloOS 2
+
+The whole screen was redesigned (`t3-pet/docs/pablo-os-2.html`). **Restart the bridge** after
+updating, or the new chat list, clock and Brain setting do not work.
+
+- Tap Pablo to talk, tap again when done. It also stops by itself when you go quiet.
+- One button style: small blue rings with large touch areas. No microphone button.
+- Back: swipe right, the bottom of the screen, or a tap of BOOT. BOOT hold is now half a second.
+- Swipe down for quick controls, swipe up for quick replies and the keyboard.
+- "Needs you" has Yes and No buttons; a reply has Again and Answer.
+- Chats scroll and load older ones as you go. Wi-Fi scans again from the top, and a saved network
+  can be forgotten.
+- New settings: volume, replies (voice, text or both), microphone, check words, quiet stop,
+  sounds, brightness, rest screen, colour, model for new chats, about.
+- A resting screen with clock and battery.
+
 ## 0.3.0 (26 December 2026)
 
 - Pablo speaks as George, a more human voice (Kokoro) that runs on the Mac and starts and stops

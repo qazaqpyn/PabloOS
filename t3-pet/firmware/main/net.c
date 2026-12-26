@@ -7,11 +7,14 @@
 #include <string.h>
 
 #include "app.h"
+#include "bsp/esp-bsp.h"
 #include "cJSON.h"
+#include "driver/i2c_master.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -32,7 +35,8 @@
 
 static const char *TAG = "net";
 
-typedef enum { CMD_SEND, CMD_VOICE, CMD_TS, CMD_SCAN, CMD_JOIN, CMD_HOME, CMD_THREADS, CMD_SELECT, CMD_SPEAK } cmd_kind_t;
+typedef enum { CMD_SEND, CMD_VOICE, CMD_TS, CMD_SCAN, CMD_JOIN, CMD_HOME, CMD_FORGET, CMD_CHATS, CMD_SELECT,
+               CMD_REPLAY, CMD_BRAIN } cmd_kind_t;
 
 typedef struct {
     cmd_kind_t kind;
@@ -63,8 +67,9 @@ static int last_seq = -1;
 static bool thinking;
 static bool offline_shown;
 static bool via_tailscale;
-static volatile bool speak_on = true;
 static bool speak_due;   // a new reply is waiting to be read aloud
+static volatile bool prefs_dirty;
+prefs_t prefs = PREFS_DEFAULT;
 
 // ---------------------------------------------------------------- settings
 
@@ -80,9 +85,15 @@ static void load_settings(void)
     uint8_t on = 0;
     nvs_get_u8(h, "ts_on", &on);
     ts_on = on;
-    uint8_t speak = 1;
-    nvs_get_u8(h, "speak", &speak);
-    speak_on = speak;
+    prefs_t saved;
+    size = sizeof(saved);
+    if (nvs_get_blob(h, "prefs", &saved, &size) == ESP_OK && size == sizeof(saved)) {
+        prefs = saved;
+    } else {
+        uint8_t speak = 1;            // 0.2 and 0.3 only had a speaker on/off
+        nvs_get_u8(h, "speak", &speak);
+        if (!speak) prefs.replies = REPLY_TEXT;
+    }
     nvs_close(h);
 }
 
@@ -92,7 +103,7 @@ static void save_settings(void)
     if (nvs_open("pet", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_blob(h, "nets", &nets, sizeof(nets));
     nvs_set_u8(h, "ts_on", ts_on);
-    nvs_set_u8(h, "speak", speak_on);
+    nvs_set_blob(h, "prefs", &prefs, sizeof(prefs));
     nvs_commit(h);
     nvs_close(h);
 }
@@ -174,7 +185,7 @@ static void wifi_scan(void)
     if (!wifi_up()) wifi_drop();
     scan_count = 0;
     if (esp_wifi_scan_start(NULL, true) != ESP_OK) return;
-    uint16_t found = 24;
+    uint16_t found = 32;
     wifi_ap_record_t *aps = calloc(found, sizeof(*aps));
     if (aps && esp_wifi_scan_get_ap_records(&found, aps) == ESP_OK) {
         for (int i = 0; i < found && scan_count < MAX_SCAN; i++) {
@@ -213,10 +224,10 @@ static void wifi_join(const char *ssid, const char *pass)
     // An empty password on a saved network means "use the stored one".
     saved_net_t *old = find_saved(ssid);
     if (old && !pass[0]) pass = old->pass;
-    ui_chat(PET_THINK, "Joining Wi-Fi...");
+    ui_busy("Joining Wi-Fi...");
     if (!wifi_connect(ssid, pass)) {
         snprintf(retype_ssid, sizeof(retype_ssid), "%s", ssid);
-        ui_chat(PET_SAD, "Could not join. Tap the network again to retype the password.");
+        ui_note(PET_SAD, "Could not join. Tap the network again to retype the password.");
         return;
     }
     retype_ssid[0] = 0;
@@ -235,7 +246,7 @@ static void wifi_join(const char *ssid, const char *pass)
     if (pass != old->pass) snprintf(old->pass, sizeof(old->pass), "%s", pass);
     save_settings();
     last_seq = -1;
-    ui_chat(PET_IDLE, "Wi-Fi connected.");
+    ui_note(PET_IDLE, "Wi-Fi connected.");
 }
 
 // ---------------------------------------------------------------- Tailscale
@@ -455,7 +466,7 @@ static const char *str(const cJSON *json, const char *key)
     return value ? value : "";
 }
 
-static void show_error(int status, const cJSON *json)
+static void show_error(int status, const cJSON *json, pet_mood_t mood)
 {
     saved_net_t *s = find_saved(ssid_now);
     const char *text = str(json, "error");
@@ -466,7 +477,7 @@ static void show_error(int status, const cJSON *json)
     } else if (!status) {
         text = "I can't reach your Mac. Is the bridge running?";
     }
-    ui_chat(PET_SAD, text);
+    ui_note(mood, text);
 }
 
 // ---------------------------------------------------------------- chat
@@ -483,24 +494,23 @@ static void apply_state(const cJSON *json)
     last_seq = seq;
     ESP_LOGI(TAG, "state: %s (%d characters)", state, (int)strlen(reply));
 
-    char *text = heap_caps_malloc(2600, MALLOC_CAP_SPIRAM);
-    if (!text) return;
+    bool fresh = was_thinking && !thinking;   // we watched it being written
     if (thinking) {
-        snprintf(text, 2600, "You: %s\n\nThinking...", str(json, "you"));
-        ui_chat(PET_THINK, text);
+        ui_busy("");
     } else if (strcmp(state, "waiting") == 0) {
-        snprintf(text, 2600, "%s\n\n(Answer by talking or typing.)", reply);
-        ui_chat(PET_ASK, text);
+        ui_ask(reply);
     } else if (strcmp(state, "error") == 0) {
-        ui_chat(PET_SAD, reply);
+        ui_note(PET_SAD, reply);
     } else if (reply[0]) {
-        ui_chat(was_thinking ? PET_HAPPY : PET_IDLE, reply);
+        ui_reply(reply, fresh);
     } else {
-        ui_chat(PET_IDLE, "");   // nothing to read: the orb gets the whole screen
+        ui_clear();
     }
-    free(text);
-    // Only replies we watched being written are read aloud, not old ones found at start-up.
-    if (was_thinking && !thinking && reply[0] && strcmp(state, "error") != 0) speak_due = true;
+    // Only fresh replies are announced and read aloud, not old ones found at start-up.
+    if (fresh && reply[0] && strcmp(state, "error") != 0) {
+        if (prefs.sounds) audio_chime();
+        if (prefs.replies != REPLY_TEXT) speak_due = true;
+    }
 }
 
 // Fetches the latest reply as sound and hands it to the speaker.
@@ -562,12 +572,13 @@ static void poll_state(void)
     if (status == 200) {
         if (offline_shown) last_seq = -1;
         offline_shown = false;
+        const cJSON *clock = cJSON_GetObjectItem(json, "clock");
+        if (cJSON_IsNumber(clock)) ui_clock(clock->valueint);
         apply_state(json);
     } else if (!offline_shown) {
         offline_shown = true;
         thinking = false;
-        show_error(status, json);
-        ui_mood(PET_SLEEP);
+        show_error(status, json, PET_SLEEP);
     }
     cJSON_Delete(json);
 }
@@ -586,7 +597,7 @@ static void post_json(const char *path, const char *key, const char *value)
         last_seq = -1;
         apply_state(json);
     } else {
-        show_error(status, json);
+        show_error(status, json, PET_SAD);
     }
     cJSON_Delete(json);
     free(text);
@@ -599,35 +610,77 @@ static void send_voice(const int16_t *samples, size_t count)
                          samples, count * sizeof(int16_t), 90000, &json);
     if (status == 200) {
         const char *text = str(json, "text");
-        if (text[0]) ui_confirm(text);
-        else ui_chat(PET_ASK, "I didn't catch that. Try again.");
+        if (!text[0]) ui_note(PET_ASK, "I didn't catch that. Try again.");
+        else if (prefs.check) ui_confirm(text);
+        else post_json("/v1/chat", "text", text);
     } else {
-        show_error(status, json);
+        show_error(status, json, PET_SAD);
     }
     cJSON_Delete(json);
 }
 
-static void load_threads(void)
+static void load_chats(int offset)
 {
-    static char ids[MAX_THREADS][64], titles[MAX_THREADS][48];
-    static bool current[MAX_THREADS];
+    static char ids[CHAT_PAGE][64], titles[CHAT_PAGE][48], ages[CHAT_PAGE][8];
+    static bool current[CHAT_PAGE];
+    char path[40];
+    snprintf(path, sizeof(path), "/v1/threads?offset=%d", offset);
     cJSON *json;
-    int status = request("GET", "/v1/threads", "application/json", NULL, 0, 20000, &json);
+    int status = request("GET", path, "application/json", NULL, 0, 20000, &json);
     if (status != 200) {
-        show_error(status, json);
+        show_error(status, json, PET_SAD);
     } else {
         int n = 0;
         const cJSON *item;
         cJSON_ArrayForEach(item, cJSON_GetObjectItem(json, "threads")) {
-            if (n == MAX_THREADS) break;
+            if (n == CHAT_PAGE) break;
             snprintf(ids[n], sizeof(ids[n]), "%s", str(item, "id"));
             snprintf(titles[n], sizeof(titles[n]), "%s", str(item, "title"));
+            snprintf(ages[n], sizeof(ages[n]), "%s", str(item, "age"));
             current[n] = cJSON_IsTrue(cJSON_GetObjectItem(item, "current"));
             n++;
         }
-        ui_thread_list(ids, titles, current, n);
+        ui_chats(ids, titles, ages, current, n, offset, cJSON_IsTrue(cJSON_GetObjectItem(json, "more")));
     }
     cJSON_Delete(json);
+}
+
+static void forget_wifi(const char *ssid)
+{
+    saved_net_t *s = find_saved(ssid);
+    if (!s) return;
+    int at = s - nets.net;
+    memmove(s, s + 1, (nets.count - at - 1) * sizeof(saved_net_t));
+    nets.count--;
+    save_settings();
+    if (strcmp(ssid, ssid_now) == 0) wifi_drop();
+}
+
+// ---------------------------------------------------------------- battery
+
+// Only reads the fuel gauge (BQ27220); its configuration is left exactly as it is.
+static int gauge_word(i2c_master_dev_handle_t gauge, uint8_t reg)
+{
+    uint8_t word[2];
+    if (i2c_master_transmit_receive(gauge, &reg, 1, word, sizeof(word), 100) != ESP_OK) return -1;
+    return word[0] | word[1] << 8;
+}
+
+static int battery_percent(void)
+{
+    static i2c_master_dev_handle_t gauge;
+    if (!gauge) {
+        i2c_device_config_t cfg = { .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = 0x55,
+                                    .scl_speed_hz = 400000 };
+        if (bsp_i2c_init() != ESP_OK ||
+            i2c_master_bus_add_device(bsp_i2c_get_handle(), &cfg, &gauge) != ESP_OK) {
+            gauge = NULL;
+            return -1;
+        }
+    }
+    int status = gauge_word(gauge, 0x0a);                    // bit 3: a battery is connected
+    int percent = gauge_word(gauge, 0x2c);
+    return status < 0 || !(status & 8) || percent < 0 || percent > 100 ? -1 : percent;
 }
 
 // ---------------------------------------------------------------- task
@@ -636,14 +689,16 @@ static void handle(const cmd_t *cmd)
 {
     switch (cmd->kind) {
     case CMD_SEND:    post_json("/v1/chat", "text", cmd->a); break;
-    case CMD_SPEAK:
-        speak_on = cmd->on;
-        save_settings();
-        speak_due = cmd->on;
+    case CMD_REPLAY:  speak_due = true; break;
+    case CMD_BRAIN: {
+        static const char *const BRAINS[] = {"haiku", "sonnet", "opus"};
+        post_json("/v1/model", "model", BRAINS[prefs.brain % 3]);
         break;
+    }
     case CMD_VOICE:   send_voice(cmd->samples, cmd->count); break;
     case CMD_SELECT:  post_json("/v1/thread", "id", cmd->a); break;
-    case CMD_THREADS: load_threads(); break;
+    case CMD_CHATS:   load_chats((int)cmd->count); break;
+    case CMD_FORGET:  forget_wifi(cmd->a); wifi_scan(); show_wifi_list(); break;
     case CMD_SCAN:    wifi_scan(); show_wifi_list(); break;
     case CMD_JOIN:    wifi_join(cmd->a, cmd->b); break;
     case CMD_HOME: {
@@ -677,9 +732,25 @@ static void net_task(void *arg)
 {
     int64_t next_poll = 0, next_join = 0;
     ui_tailscale(ts_on, ts_on ? "Waiting for Wi-Fi" : "Off");
-    if (nets.count == 0) ui_chat(PET_ASK, "Hi! Tap the gear, then Wi-Fi, to get me online.");
+    if (nets.count == 0) ui_note(PET_ASK, "Hi! Tap the gear, then Wi-Fi, to get me online.");
+    int64_t next_battery = 0, save_at = 0;
 
     for (;;) {
+        if (prefs_dirty) {            // wait a moment, in case more settings are being tapped
+            prefs_dirty = false;
+            save_at = esp_timer_get_time() + 1000000LL;
+        }
+        if (save_at && esp_timer_get_time() >= save_at) {
+            save_at = 0;
+            save_settings();
+        }
+        if (esp_timer_get_time() >= next_battery) {
+            int percent = battery_percent();
+            static int logged = -2;
+            if (percent != logged) ESP_LOGI(TAG, "battery: %d%% (-1: none found)", logged = percent);
+            ui_battery(percent);
+            next_battery = esp_timer_get_time() + 30 * 1000000LL;
+        }
         cmd_t cmd;
         if (xQueueReceive(queue, &cmd, pdMS_TO_TICKS(250)) == pdTRUE) {
             handle(&cmd);
@@ -703,7 +774,7 @@ static void net_task(void *arg)
         ts_tick();
         if (speak_due && !thinking) {
             speak_due = false;
-            if (speak_on && wifi_up()) fetch_speech();
+            if (wifi_up()) fetch_speech();
         }
         if (wifi_up() && now >= next_poll) {
             poll_state();
@@ -729,19 +800,22 @@ void net_send_text(const char *text) { post((cmd_t){ .kind = CMD_SEND, .a = strd
 void net_send_voice(int16_t *samples, size_t count) { post((cmd_t){ .kind = CMD_VOICE, .samples = samples, .count = count }); }
 void net_set_tailscale(bool on) { post((cmd_t){ .kind = CMD_TS, .on = on }); }
 bool net_tailscale_enabled(void) { return ts_on; }
-void net_set_speak(bool on) { speak_on = on; post((cmd_t){ .kind = CMD_SPEAK, .on = on }); }
-bool net_speak_enabled(void) { return speak_on; }
+void net_save_prefs(void) { prefs_dirty = true; }
+void net_replay(void) { post((cmd_t){ .kind = CMD_REPLAY }); }
+void net_send_brain(void) { post((cmd_t){ .kind = CMD_BRAIN }); }
+void net_forget_wifi(const char *ssid) { post((cmd_t){ .kind = CMD_FORGET, .a = strdup(ssid) }); }
 void net_scan_wifi(void) { post((cmd_t){ .kind = CMD_SCAN }); }
 void net_join_wifi(const char *ssid, const char *pass) { post((cmd_t){ .kind = CMD_JOIN, .a = strdup(ssid), .b = strdup(pass) }); }
 void net_toggle_home(const char *ssid) { post((cmd_t){ .kind = CMD_HOME, .a = strdup(ssid) }); }
-void net_load_threads(void) { post((cmd_t){ .kind = CMD_THREADS }); }
+void net_load_chats(int offset) { post((cmd_t){ .kind = CMD_CHATS, .count = offset }); }
 void net_select_thread(const char *id) { post((cmd_t){ .kind = CMD_SELECT, .a = strdup(id) }); }
+
+void net_load_prefs(void) { load_settings(); }
 
 void net_start(void)
 {
     reply_buf = heap_caps_malloc(REPLY_MAX, MALLOC_CAP_SPIRAM);
     queue = xQueueCreate(6, sizeof(cmd_t));
-    load_settings();
     wifi_init();
     xTaskCreate(net_task, "net", 12288, NULL, 5, NULL);
 }

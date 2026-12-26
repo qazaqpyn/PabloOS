@@ -18,13 +18,10 @@ pet (ESP32) --home Wi-Fi, or Tailscale--> bridge on your Mac --> T3 Code (chats 
 
 | Part | State |
 |---|---|
-| Board | Flashed and running: screen, touch and Wi-Fi work. |
-| Chat from the board | Works with the desktop T3 Code app. |
-| Voice messages and spoken replies | Work. |
-| BOOT button | Works. |
-| Tailscale | Not tested. |
-
-**Next step:** test Tailscale.
+| PabloOS 2 screens (0.4.0) | Pass the simulator. Flashed: the board starts, joins Wi-Fi, reaches the bridge, rests and reads the battery. |
+| New touch controls, swipes, sounds, quiet stop | **Not yet tried by hand on the board.** |
+| Chat, voice messages, spoken replies, BOOT button | Worked on the board with 0.3.0. |
+| Tailscale | Worked from a phone hotspot with 0.3.0. |
 
 ## Set it up
 
@@ -76,49 +73,71 @@ unplug, hold **BOOT**, plug in, let go. This **replaces Waveshare's demo**, see
 [Get the factory demo back](#get-the-factory-demo-back).
 
 ### 5. Join your home Wi-Fi
-On the pet: **gear → Wi-Fi → your network → password → ✓**. The first network you add is marked
+On the pet: **gear → Wi-Fi → your network → password → ✓**.
+If your network is missing, tap the round arrow at the top to scan again. The first network you add is marked
 **Home**. Up to 5 networks are remembered.
 
 ### 6. Say hello
-Hold **Talk**, speak, let go, check the text, press **Send**.
+**Tap Pablo**, speak, tap him again (or just stop talking), check the text, press **Send**.
 
 ### 7. Turn on Tailscale (away from home)
-1. On the pet: **gear → Tailscale** switch on. A QR code appears.
+1. On the pet: **gear → Tailscale** to turn it on. A QR code appears.
 2. Scan it with your phone and sign in to the **same Tailscale account as your Mac**.
 3. In the Tailscale admin console: **pablo → Disable key expiry**, so it does not sign out later.
 4. Test: turn on your phone's hotspot, join the pet to it (gear → Wi-Fi), send a message.
 
-If you close the QR code too early, switch Tailscale off and on again.
+If you close the QR code too early, turn Tailscale off and on again.
 
 ## Using the pet
 
+The screens are drawn in [docs/pablo-os-2.html](docs/pablo-os-2.html).
+
 | You want to | Do this |
 |---|---|
-| Talk | Hold the microphone on screen, or the **BOOT** button. Up to 20 seconds. Then **Send** or **Cancel**. |
-| Go back | Tap **BOOT**. |
-| Turn spoken replies on or off | Speaker button at the top right. Turning it on reads the latest reply. |
+| Talk | **Tap Pablo**, speak, tap again. Or hold the **BOOT** button while you speak. Up to 20 seconds. |
+| Send or drop what was heard | **Send** or **Cancel**. |
+| Go back | Swipe right, tap the bottom of the screen, or tap **BOOT**. |
+| Quick controls (sound, microphone, brightness, type) | Swipe **down** on the first screen. |
+| Quick replies or the keyboard | Swipe **up** on the first screen. |
+| Hear a reply again, or answer it | The round arrow, or the microphone, under the reply. |
+| Answer the agent's question | **Yes**, **No**, or tap Pablo and say something else. |
 | Stop him speaking | Tap the orb, or press BOOT. |
-| Switch off or on | Hold **PWR** 2 seconds (built into the board; software cannot use this button). |
-| Type or use a quick phrase | Keyboard button. |
-| Answer the agent's question | Just talk or type: your message is sent as the answer. |
-| Switch or start a chat | gear → **Chats** (shows up to 8 chats of the pet's project). |
-| Mark a network as Home | gear → Wi-Fi → **hold** a saved network. |
+| Switch or start a chat | List button → tap a chat. Scroll for older ones. |
+| Change settings | Gear button: see below. |
+| Mark a network as Home, or forget it | Gear → Wi-Fi → **hold** a saved network. |
 | Retype a changed password | Tap the network; when joining fails, tap it again. |
+| Switch off or on | Hold **PWR** 2 seconds (built into the board; software cannot use this button). |
+
+**Settings:**
+
+| Setting | What it does |
+|---|---|
+| Wi-Fi, Tailscale | Networks, and reaching the Mac from away. |
+| Volume | Speaker loudness, in steps of 10. |
+| Replies | Voice and text (**Both**), **Text** only, or **Voice** only. |
+| Microphone | **Muted** stops both tapping and BOOT from recording. |
+| Check words | Show what was heard before sending it. Off sends it at once. |
+| Quiet stop | After a tap, stop recording when you have been quiet for about 1.6 seconds. |
+| Sounds | Chimes when listening starts and ends, and when a reply arrives. |
+| Screen | Brightness, and when to rest (30 s, 1 min, 5 min, never). |
+| Colour | Cyan, amber, violet or green. |
+| Brain | Haiku, Sonnet or Opus, for **new** chats. |
+| About | Version, battery, network, Tailscale address, restart. |
 
 Pablo is a glowing orb (design A of [docs/pablo-designs.html](docs/pablo-designs.html)). Its colour
-and the word under its name show what is going on:
+and the words under the name show what is going on:
 
-| Colour | Word | Meaning |
+| Colour | Words | Meaning |
 |---|---|---|
-| Cyan | network name | Ready |
-| Pale teal, pulses with your voice | LISTENING | Recording |
-| Blue, spinning fast | THINKING | The agent is working |
-| Amber | NEEDS YOU | A question or your recording to confirm |
-| Red | FAULT | Something went wrong; the message says what |
-| Dim grey-blue | OFFLINE | Cannot reach the Mac |
+| Cyan (or your colour) | network name | Ready |
+| Pale, pulses with your voice | Listening | Recording |
+| Blue, spinning fast | Thinking | The agent is working |
+| Amber | Needs you | A question, or something to try again |
+| Red | Problem | Something went wrong; the message says what |
+| Dim grey-blue | Offline | Cannot reach the Mac |
 
-With a message on screen the orb shrinks to the top. **Tap the orb** to put the message away or
-bring it back. It is put away by itself after 45 seconds when nothing is waiting for you.
+After a while without a touch the screen dims and shows the time and battery. Tap to wake it; a
+new reply or question wakes it too. The clock comes from the Mac.
 
 **Where it connects:**
 
@@ -215,11 +234,12 @@ node t3-pet/bridge/pet-bridge.mjs voice George
 | "I can't reach your Mac" | Start the bridge. Same Wi-Fi? Guest and hotel networks often block device-to-device traffic. Did you allow `node` in the firewall? |
 | "T3 Code is not running" | Open T3 Code. |
 | "Download a speech model" | T3 Code → Settings → Voice. |
-| "This isn't your home Wi-Fi" | Turn on Tailscale, or hold the network in the Wi-Fi list to mark it Home. |
+| "This isn't your home Wi-Fi" | Turn on Tailscale, or hold the network in the Wi-Fi list and press **Make home**. |
+| "Not found." or no clock | The bridge is older than the board: stop it and start it again. |
 | "Wrong Pablo token" | `setup` made a new token: flash again. |
 | "Pablo's project is not added" | Run `setup` again with T3 Code open. |
-| "Tailscale isn't connected yet" | Wait, or switch it off and on. Watch the log with `flash.sh`. |
-| Chat fails after deleting the thread in T3 | gear → Chats → New chat. |
+| "Tailscale isn't connected yet" | Wait, or turn it off and on. Watch the log with `flash.sh`. |
+| Chat fails after deleting the thread in T3 | List button → New chat. |
 | Mac got a new address (new router) | Run `setup`, then flash again. |
 
 ## How it works
@@ -245,9 +265,10 @@ API for the pet (every request needs the header `X-Pet-Token`):
 
 | Request | Body | Answer |
 |---|---|---|
-| `GET /v1/state` | | `{seq, state: idle\|thinking\|waiting\|error, title, you, reply}` |
+| `GET /v1/state` | | `{seq, state: idle\|thinking\|waiting\|error, title, you, reply, clock}`; `clock` is seconds since midnight |
 | `POST /v1/chat` | `{"text": "…"}` | the state; `409` while still working |
-| `GET /v1/threads` | | `{threads: [{id, title, current}]}` |
+| `GET /v1/threads?offset=0` | | `{threads: [{id, title, age, current}], more}`, 8 at a time |
+| `POST /v1/model` | `{"model": "haiku\|sonnet\|opus"}` | the state; used by new chats |
 | `POST /v1/thread` | `{"id": "…"}`, `""` for a new chat | the state |
 | `POST /v1/voice` | raw 16 kHz mono PCM16, max 30 s | `{text}` |
 | `GET /v1/speech` | | the latest reply as raw 16 kHz mono PCM16; `404` if there is none |
@@ -262,16 +283,17 @@ API for the pet (every request needs the header `X-Pet-Token`):
 |---|---|
 | `main/main.c` | Starts storage, screen, audio and network. |
 | `main/orb.c` | Draws the orb, without LVGL. |
-| `main/ui.c` | Pablo, chat text, keyboard, settings, Wi-Fi, chats, QR code. |
+| `main/ui.c` | Every screen, swipes, the BOOT button and the resting screen. |
+| `main/icons.c` | The line icons, drawn from the same paths as the design. |
 | `main/net.c` | Wi-Fi, the Tailscale switch, a small HTTP client, polling (1 s while thinking, else 4 s). |
-| `main/audio.c` | Push-to-talk recording and speech playback. |
+| `main/audio.c` | Recording (tap or hold), stopping when quiet, chimes and speech. |
 | `main/app.h` | How those three talk to each other. |
 | `main/pet_config.h` | Written by `setup`. Secret; not to be shared. |
 | `sdkconfig.defaults` | Board, screen, network and Tailscale settings. |
 | `components/` | Copied board code and MicroLink (see below). |
 
 One network task does all the slow work; screen callbacks only queue commands for it.
-The settings (saved networks, Tailscale on/off) are kept in the board's flash (NVS).
+The settings and saved networks are kept in the board's flash (NVS).
 
 **Tailscale** is [MicroLink](https://github.com/CamM2325/microlink) 2.3.0, an unofficial,
 reverse-engineered client, not made by Tailscale. No auth key is built in: you sign in with the
@@ -289,7 +311,7 @@ ai/esp32/
     bridge/         the Mac program
     firmware/       the board program
     sim/            screen simulator for the Mac
-    docs/           screenshot
+    docs/           designs and screenshots
 ```
 
 ## Developing
@@ -304,11 +326,12 @@ cd t3-pet/firmware && idf.py build
 A build needs `main/pet_config.h`, so run `setup` first. After changing `sdkconfig.defaults`,
 delete `sdkconfig` so it is applied.
 
-**Screen simulator** (no board needed, writes `sim/out/sheet.png`, takes a minute or two):
+**Screen simulator** (no board needed): taps and swipes through the real screen code, checks what
+each touch asks for, and writes pictures to `sim/out/sheet.png`.
 ```bash
 ./t3-pet/sim/run.sh
 ```
-The taps in `sim/sim.c` use fixed screen positions: update them when you move buttons.
+Some taps in `sim/sim.c` use fixed screen positions: update them when you move buttons.
 
 **Test the bridge without touching your real chats:** start a second T3 Code server with its own
 data folder, then point the bridge at it with separate config files.
@@ -365,17 +388,12 @@ Copied code: Waveshare's board support (Apache-2.0) and MicroLink (MIT and BSD-3
 
 ## Left to do
 
-**Next design:** [docs/pablo-os.html](docs/pablo-os.html) is the plan for "PabloOS": hardware,
-BOOT and PWR buttons, gestures, all screens, settings, spoken replies and build order. It is not
-built yet; read it before changing the screen or buttons.
-
-First, on the real board:
-- [ ] Run `setup`, start the bridge with the desktop T3 app open, flash.
-- [ ] Check screen, touch, and that the keyboard is usable at this size.
-- [ ] Check that the orb moves smoothly. The log shows `orb: … ms per frame, … particles`.
-- [ ] Record and transcribe real speech. Check the microphone level (gain is set in `bsp_extra`).
-- [ ] Sign in to Tailscale, test from a phone hotspot, switch off and on several times.
-- [ ] Check that home Wi-Fi works the same with the switch on and off.
+To try by hand on the board:
+- [ ] Are the rings easy to hit? Do swipes and list scrolling feel right?
+- [ ] Quiet stop: does it stop when you finish, and not in the middle of a sentence? The log shows
+      `recorded … room …, loudest …`, which is what to tune it by (`main/audio.c`).
+- [ ] Chimes and volume.
+- [ ] Forget a network, Make home, Tailscale on and off, each colour.
 
 Known limits and ideas:
 - The screen shows plain ASCII only: no Russian (Cyrillic) or emoji. It needs an extra font, plus a
@@ -384,7 +402,7 @@ Known limits and ideas:
   region when this was built (`tailscale netcheck` shows it). MicroLink also has open reports about
   peers in different regions and missing WireGuard fixes.
 - The bridge does not start by itself when the Mac restarts.
-- No sound or notification when a reply arrives, and no battery indicator.
+- The chat list stops at 64 chats.
 - The `voice` field in `/v1/state` is unused.
 
 **Continuing with an AI assistant:** tell it to read
