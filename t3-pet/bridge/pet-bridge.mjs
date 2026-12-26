@@ -1,0 +1,462 @@
+#!/usr/bin/env node
+// T3 Pet bridge: a small HTTP server on your Mac that lets the ESP32 pet talk to T3 Code.
+// It uses T3 Code's own `t3` command for chats and its /api/voice API for speech-to-text.
+// No dependencies; needs Node 18+.
+import { createServer } from 'node:http';
+import { spawn, execFileSync } from 'node:child_process';
+import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
+import { homedir, networkInterfaces } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CONFIG_FILE = process.env.PET_CONFIG || join(HERE, 'config.json');
+const HEADER_FILE = process.env.PET_HEADER || join(HERE, '..', 'firmware', 'main', 'pet_config.h');
+const DEFAULT_PROJECT = resolve(HERE, '..', '..', 'pet-home');
+
+const MAX_AUDIO_BYTES = 16000 * 2 * 30; // 30 s of 16 kHz mono PCM16
+const MAX_TEXT_CHARS = 1000;
+const MAX_REPLY_CHARS = 1800;
+const FIRST_MESSAGE_HINT =
+  '(You are chatting through a tiny round screen. Reply in plain English text, ' +
+  'under 60 words, without markdown.)\n\n';
+
+// ---------- config ----------
+
+function loadConfig() {
+  const saved = existsSync(CONFIG_FILE) ? JSON.parse(readFileSync(CONFIG_FILE, 'utf8')) : {};
+  return {
+    port: 8737,
+    project: DEFAULT_PROJECT,
+    threadId: null,
+    provider: null, // e.g. "claudeAgent"; a new chat needs both provider and model
+    model: null,
+    ...saved,
+    token: saved.token || randomBytes(16).toString('hex'),
+  };
+}
+
+function saveConfig(config) {
+  mkdirSync(dirname(CONFIG_FILE), { recursive: true });
+  writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+}
+
+// ---------- the t3 command ----------
+
+const T3_BIN =
+  process.env.T3_BIN ||
+  [join(homedir(), '.local/bin/t3'), join(homedir(), '.t3/bin/t3')].find(existsSync) ||
+  't3';
+
+/** Run `t3 …`, feeding `input` on stdin. Resolves even when the command fails. */
+function t3(args, input = '') {
+  return new Promise((done) => {
+    const child = spawn(T3_BIN, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    child.on('error', (e) => done({ code: 127, out, err: e.message }));
+    child.on('close', (code) => done({ code, out, err }));
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
+function parseJson(text) {
+  const start = text.search(/[[{]/);
+  if (start < 0) return null;
+  try {
+    return JSON.parse(text.slice(start));
+  } catch {
+    return null;
+  }
+}
+
+function t3Error(result) {
+  const text = `${result.err}\n${result.out}`;
+  if (/No running T3 Code server/i.test(text)) return 'T3 Code is not running on your Mac.';
+  if (/No T3 Code project matches/i.test(text)) return 'Pablo\'s project is not added in T3 Code.';
+  const line = text.split('\n').map((l) => l.trim()).filter(Boolean)[0];
+  return line ? line.slice(0, 200) : `t3 failed (exit ${result.code}).`;
+}
+
+// ---------- text for a small screen ----------
+
+/** The pet's font only has plain ASCII, so tidy markdown and swap other characters. */
+export function forScreen(text, limit = MAX_REPLY_CHARS) {
+  const plain = String(text ?? '')
+    .replace(/```[\w-]*\n?/g, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*|__|`/g, '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d\u00ab\u00bb]/g, '"')
+    .replace(/[\u2013\u2014\u2212]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/[\u2022\u00b7]/g, '*')
+    .replace(/\u2192/g, '->')
+    .replace(/\u00a0/g, ' ')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7e\n]/gu, '?')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return plain.length > limit ? plain.slice(0, limit - 3) + '...' : plain;
+}
+
+// ---------- chat ----------
+
+const config = loadConfig();
+const chat = { seq: 1, state: 'idle', title: '', you: '', reply: '', voice: 'unknown' };
+
+function update(patch) {
+  Object.assign(chat, patch);
+  chat.seq += 1;
+}
+
+async function sendMessage(text) {
+  update({ state: 'thinking', you: forScreen(text, 300), reply: '' });
+  const isNew = !config.threadId;
+  const args = isNew
+    ? ['thread', 'start', config.project, '-', '--title', 'Pablo chat', '--wait', '--json']
+    : ['thread', 'send', config.threadId, '-', '--wait', '--json'];
+  if (isNew && config.provider && config.model) {
+    args.push('--provider', config.provider, '--model', config.model);
+  }
+  const result = await t3(args, isNew ? FIRST_MESSAGE_HINT + text : text);
+  const data = parseJson(result.out);
+
+  if (isNew && data?.threadId) {
+    config.threadId = data.threadId;
+    saveConfig(config);
+    update({ title: 'Pablo chat' });
+  }
+  if (data?.status === 'completed') {
+    update({ state: 'idle', reply: forScreen(data.reply || '(done, no text reply)') });
+  } else if (data?.status === 'waiting' || result.code === 2) {
+    update({ state: 'waiting', reply: await latestAssistantText() });
+  } else if (data?.delivery === 'answered') {
+    update({ state: 'idle', reply: 'Answer sent.' });
+  } else {
+    update({ state: 'error', reply: forScreen(data?.error || t3Error(result)) });
+  }
+}
+
+async function latestAssistantText() {
+  const result = await t3(['thread', 'show', config.threadId, '--messages', '4', '--json']);
+  const messages = parseJson(result.out)?.messages ?? [];
+  const last = messages.filter((m) => m.role === 'assistant').at(-1);
+  return forScreen(last?.text || 'The agent has a question. Open T3 Code to see it.');
+}
+
+async function listThreads() {
+  const result = await t3(['thread', 'list', '--project', config.project, '--json']);
+  const threads = parseJson(result.out);
+  if (result.code !== 0 || !Array.isArray(threads)) throw new HttpError(502, t3Error(result));
+  return threads.slice(0, 8).map((t) => ({
+    id: t.threadId,
+    title: forScreen(t.title, 40),
+    current: t.threadId === config.threadId,
+  }));
+}
+
+async function selectThread(id) {
+  if (chat.state === 'thinking') throw new HttpError(409, 'Wait for the reply first.');
+  if (!id) {
+    config.threadId = null;
+    saveConfig(config);
+    update({ state: 'idle', title: 'New chat', you: '', reply: '' });
+    return;
+  }
+  const found = (await listThreads()).find((t) => t.id === id);
+  if (!found) throw new HttpError(404, 'That chat is not in Pablo\'s project.');
+  config.threadId = id;
+  saveConfig(config);
+  update({ state: 'idle', title: found.title, you: '', reply: await latestAssistantText() });
+}
+
+// ---------- voice (T3 Code's built-in speech-to-text) ----------
+
+let session = null; // { token, sessionId, origin }
+
+async function t3Origin() {
+  const result = await t3(['mcp', 'url']);
+  const url = result.out.match(/https?:\/\/[^\s"]+/)?.[0];
+  if (result.code !== 0 || !url) throw new HttpError(502, t3Error(result));
+  return new URL(url).origin;
+}
+
+async function t3Session() {
+  if (session) return session;
+  const origin = await t3Origin();
+  const result = await t3([
+    'auth', 'session', 'issue',
+    '--scope', 'orchestration:read', '--scope', 'orchestration:operate',
+    '--ttl', '7d', '--label', 'pablo voice', '--json',
+  ]);
+  const data = parseJson(result.out);
+  if (!data?.token) throw new HttpError(502, t3Error(result));
+  session = { token: data.token, sessionId: data.sessionId, origin };
+  return session;
+}
+
+async function voiceFetch(path, init = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const { token, origin } = await t3Session();
+    let response;
+    try {
+      response = await fetch(origin + path, {
+        ...init,
+        headers: { ...init.headers, authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(90_000),
+      });
+    } catch {
+      session = null; // T3 Code may have restarted on another port
+      if (attempt === 0) continue;
+      throw new HttpError(502, 'Could not reach T3 Code.');
+    }
+    if (response.status === 401 && attempt === 0) {
+      session = null;
+      continue;
+    }
+    return response;
+  }
+}
+
+/** Ready-made reason why voice can't work, or null when it can. */
+async function voiceProblem() {
+  const response = await voiceFetch('/api/voice/status');
+  if (!response.ok) return `T3 Code voice is unavailable (${response.status}).`;
+  const status = await response.json();
+  if (!status.supported) return 'T3 Code voice is not supported on this Mac.';
+  if (status.state === 'missing-model') {
+    return 'Download a speech model in T3 Code: Settings > Voice.';
+  }
+  return null;
+}
+
+/** T3's request body: [uint32 options length | pcm16 flag][options JSON][16 kHz mono PCM16]. */
+export function speechRequest(pcm) {
+  const options = Buffer.from(
+    JSON.stringify({
+      speechLanguage: 'auto',
+      speechTranslateToEnglish: false,
+      speechCustomWords: [],
+      speechRemoveFillerWords: true,
+      speechSilenceFiltering: true,
+    }),
+  );
+  const header = Buffer.alloc(4);
+  header.writeUInt32LE((options.length | 0x80000000) >>> 0);
+  return Buffer.concat([header, options, pcm]);
+}
+
+async function transcribe(pcm) {
+  if (pcm.length < 16000 || pcm.length % 2 !== 0) throw new HttpError(400, 'Recording too short.');
+  const problem = await voiceProblem();
+  if (problem) throw new HttpError(503, problem);
+  const response = await voiceFetch('/api/voice/transcribe', {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: speechRequest(pcm),
+  });
+  if (!response.ok) throw new HttpError(502, `T3 Code could not transcribe (${response.status}).`);
+  const { text } = await response.json();
+  return forScreen(text, MAX_TEXT_CHARS);
+}
+
+// ---------- HTTP server for the pet ----------
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const digest = (value) => createHash('sha256').update(String(value)).digest();
+const authorized = (req) => timingSafeEqual(digest(req.headers['x-pet-token']), digest(config.token));
+
+function readBody(req, limit) {
+  return new Promise((done, fail) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        fail(new HttpError(413, 'Too long.'));
+        req.destroy();
+      } else chunks.push(chunk);
+    });
+    req.on('end', () => done(Buffer.concat(chunks)));
+    req.on('error', fail);
+  });
+}
+
+async function readJson(req) {
+  try {
+    return JSON.parse((await readBody(req, 8192)).toString('utf8') || '{}');
+  } catch (error) {
+    throw error instanceof HttpError ? error : new HttpError(400, 'Bad request.');
+  }
+}
+
+async function route(req) {
+  const path = req.url.split('?')[0];
+  if (req.method === 'GET' && path === '/v1/state') return chat;
+  if (req.method === 'GET' && path === '/v1/threads') return { threads: await listThreads() };
+  if (req.method === 'POST' && path === '/v1/thread') {
+    await selectThread((await readJson(req)).id);
+    return chat;
+  }
+  if (req.method === 'POST' && path === '/v1/chat') {
+    const text = String((await readJson(req)).text ?? '').trim();
+    if (!text || text.length > MAX_TEXT_CHARS) throw new HttpError(400, 'Empty or too long.');
+    if (chat.state === 'thinking') throw new HttpError(409, 'Still working on the last one.');
+    sendMessage(text).catch((e) => update({ state: 'error', reply: forScreen(e.message) }));
+    return chat;
+  }
+  if (req.method === 'POST' && path === '/v1/voice') {
+    return { text: await transcribe(await readBody(req, MAX_AUDIO_BYTES)) };
+  }
+  throw new HttpError(404, 'Not found.');
+}
+
+const server = createServer(async (req, res) => {
+  let status = 200;
+  let body;
+  try {
+    if (!authorized(req)) throw new HttpError(401, 'Wrong Pablo token.');
+    body = await route(req);
+  } catch (error) {
+    status = error.status || 500;
+    body = { error: forScreen(error.message, 200) };
+    if (status >= 500) console.error(`${req.method} ${req.url}: ${error.message}`);
+  }
+  const json = JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    'content-length': Buffer.byteLength(json),
+    connection: 'close',
+  });
+  res.end(json);
+});
+
+// ---------- setup ----------
+
+function run(command, args) {
+  try {
+    return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function addresses() {
+  const all = Object.entries(networkInterfaces()).flatMap(([name, list]) =>
+    list.filter((a) => a.family === 'IPv4' && !a.internal).map((a) => ({ name, ip: a.address })),
+  );
+  const isTailscale = (ip) => {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 100 && b >= 64 && b < 128;
+  };
+  const lan = all.find((a) => a.name.startsWith('en') && !isTailscale(a.ip))?.ip ?? '';
+  const tailnet = all.find((a) => isTailscale(a.ip))?.ip ?? '';
+  const name = run('scutil', ['--get', 'LocalHostName']);
+  return { lan, tailnet, mdns: name ? `${name}.local` : '' };
+}
+
+/** Write the connection details the firmware is compiled with. */
+function writeFirmwareHeader() {
+  const { lan, tailnet, mdns } = addresses();
+  const q = (value) => JSON.stringify(value);
+  mkdirSync(dirname(HEADER_FILE), { recursive: true });
+  writeFileSync(
+    HEADER_FILE,
+    `// Generated by "pet-bridge.mjs setup". Contains Pablo's secret token: do not share.
+#pragma once
+#define PET_TOKEN      ${q(config.token)}
+#define PET_PORT       ${config.port}
+#define PET_HOST_MDNS  ${q(mdns)}
+#define PET_HOST_LAN   ${q(lan)}
+#define PET_HOST_TAIL  ${q(tailnet)}
+`,
+    { mode: 0o600 },
+  );
+  console.log(`Wrote ${HEADER_FILE}`);
+  console.log(`  home network:  ${mdns || '(none)'} / ${lan || '(none)'}`);
+  console.log(`  tailscale:     ${tailnet || '(Tailscale is off on this Mac)'}`);
+}
+
+/** The model T3 Code itself marks as default for this provider, from its local cache. */
+function defaultModel(provider) {
+  const home = process.env.T3CODE_HOME || join(homedir(), '.t3');
+  try {
+    const cache = JSON.parse(readFileSync(join(home, 'caches', `${provider}.json`), 'utf8'));
+    return (cache.models.find((m) => m.isDefault) ?? cache.models[0])?.slug ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function setup(args) {
+  const option = (name) => {
+    const at = args.indexOf(name);
+    return at >= 0 ? args[at + 1] : undefined;
+  };
+  if (option('--project')) {
+    const project = resolve(option('--project'));
+    if (project !== config.project) config.threadId = null;
+    config.project = project;
+  }
+  config.provider = option('--provider') ?? config.provider ?? 'claudeAgent';
+  config.model = option('--model') ?? defaultModel(config.provider) ?? config.model;
+  mkdirSync(config.project, { recursive: true });
+  config.project = realpathSync(config.project);
+  // The default folder sits inside the PabloOS repository. Give it its own, so that
+  // anything the agent or T3 Code does with git there stays out of PabloOS.
+  if (existsSync(DEFAULT_PROJECT) && config.project === realpathSync(DEFAULT_PROJECT) && !existsSync(join(config.project, '.git'))) {
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: config.project, stdio: 'ignore' });
+    } catch {
+      console.log('Could not run "git init" in the project folder; continuing without it.');
+    }
+  }
+  saveConfig(config);
+  writeFirmwareHeader();
+  console.log(`Pablo's project folder: ${config.project}`);
+  console.log(`New chats use: ${config.provider} / ${config.model ?? "the project's default"}`);
+  const added = await t3(['project', 'add', config.project]);
+  if (added.code === 0) console.log('Added it to T3 Code.');
+  else if (/AlreadyExists|already exists/i.test(added.err + added.out)) console.log('It is already in T3 Code.');
+  else console.log(`T3 Code said: ${t3Error(added)}`);
+}
+
+// ---------- start ----------
+
+const isMain = process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  if (process.argv[2] === 'setup') {
+    await setup(process.argv.slice(3));
+  } else {
+    saveConfig(config);
+    server.listen(config.port, '0.0.0.0', async () => {
+      console.log(`Pablo bridge on port ${config.port}. Project: ${config.project}`);
+      console.log('Press Ctrl+C to stop.');
+      try {
+        const problem = await voiceProblem();
+        console.log(problem ? `Voice: ${problem}` : 'Voice: ready.');
+      } catch (error) {
+        console.log(`Voice: ${error.message}`);
+      }
+    });
+    const stop = async () => {
+      if (session?.sessionId) await t3(['auth', 'session', 'revoke', session.sessionId]);
+      process.exit(0);
+    };
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+  }
+}

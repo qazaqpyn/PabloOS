@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pablo designs</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { background: #05080f; color: #cfe9f2; font: 14px/1.4 -apple-system, system-ui, sans-serif; padding: 20px; }
+  h1 { font-size: 20px; letter-spacing: .28em; color: #7ff3ff; }
+  p.sub { color: #6d8b9a; margin: 4px 0 14px; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px; position: sticky; top: 0; background: #05080f; padding: 8px 0; z-index: 1; }
+  button { background: #0c1622; color: #cfe9f2; border: 1px solid #1d3a4a; border-radius: 99px; padding: 7px 15px; font: inherit; cursor: pointer; }
+  button[aria-pressed="true"] { background: #0e3d4a; border-color: #35d6ee; color: #fff; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; margin-top: 12px; }
+  figure { background: #0a111c; border: 1px solid #14222f; border-radius: 16px; padding: 16px; text-align: center; }
+  canvas { width: min(100%, 360px); aspect-ratio: 1; border-radius: 50%; background: #000; box-shadow: 0 0 0 7px #1a1f27, 0 0 0 8px #333c48; margin: 8px 0 14px; }
+  figcaption b { display: block; font-size: 16px; color: #fff; }
+  figcaption span { color: #6d8b9a; }
+</style>
+</head>
+<body>
+<h1>PABLO</h1>
+<p class="sub">Four looks for the round 360×360 screen. Pick a state to see all four react. These are mock-ups drawn in your browser, not yet running on the board.</p>
+<nav id="states"></nav>
+<main id="grid"></main>
+
+<script>
+"use strict";
+const STATES = {
+  idle:      { label: "Idle",      rgb: [0, 229, 255],   speed: 1,   status: "ONLINE" },
+  listening: { label: "Listening", rgb: [130, 255, 240], speed: 1.6, status: "LISTENING" },
+  thinking:  { label: "Thinking",  rgb: [60, 160, 255],  speed: 3.4, status: "THINKING" },
+  reply:     { label: "Reply",     rgb: [0, 229, 255],   speed: 1,   status: "ONLINE" },
+  asking:    { label: "Asking",    rgb: [255, 181, 71],  speed: 1.4, status: "NEEDS YOU" },
+  error:     { label: "Error",     rgb: [255, 77, 94],   speed: .7,  status: "FAULT" },
+  offline:   { label: "Offline",   rgb: [70, 100, 130],  speed: .2,  status: "OFFLINE" },
+};
+const TEXT = {
+  reply:  ["All 24 tests pass. I fixed the", "date bug in invoice export.", "Want me to commit it?"],
+  asking: ["Delete the old build folder?", "It frees 2.1 GB.", "Hold TALK to answer."],
+  error:  ["I can't reach your Mac.", "Is the bridge running?"],
+};
+let state = "idle";
+
+const TAU = Math.PI * 2;
+const C = 180;
+const rnd = (i, k) => { const x = Math.sin(i * 91.7 + k * 17.3) * 43758.5453; return x - Math.floor(x); };
+
+// Pretend microphone level, only while listening.
+const level = t => state === "listening"
+  ? Math.max(.08, Math.abs(Math.sin(t * 7.3) * Math.sin(t * 2.9) + .35 * Math.sin(t * 13)))
+  : 0;
+
+function tools(g, rgb) {
+  const col = a => `rgba(${rgb[0]|0},${rgb[1]|0},${rgb[2]|0},${a})`;
+  const arc = (r, a0, a1, w, a, x = C, y = C) => {
+    g.beginPath(); g.arc(x, y, r, a0, a1); g.lineWidth = w; g.strokeStyle = col(a); g.stroke();
+  };
+  const dot = (x, y, r, a) => { g.beginPath(); g.arc(x, y, r, 0, TAU); g.fillStyle = col(a); g.fill(); };
+  const line = (x0, y0, x1, y1, w, a) => {
+    g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.lineWidth = w; g.strokeStyle = col(a); g.stroke();
+  };
+  const glow = (x, y, r, a) => {
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, col(a)); gr.addColorStop(1, col(0));
+    g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+  };
+  return { col, arc, dot, line, glow };
+}
+
+function text(g, str, x, y, size, color, spacing = 0) {
+  g.font = `600 ${size}px "SF Mono", Menlo, monospace`;
+  g.textAlign = "center"; g.textBaseline = "middle"; g.fillStyle = color;
+  g.letterSpacing = spacing + "px";
+  g.fillText(str, x, y);
+  g.letterSpacing = "0px";
+}
+
+/* A: particle sphere inside tilted gyroscope rings, as in your reference. */
+function orb(g, t, T, k, cy, s) {
+  const project = (x, y, z, ry, rx) => {
+    let X = x * Math.cos(ry) + z * Math.sin(ry), Z = -x * Math.sin(ry) + z * Math.cos(ry);
+    let Y = y * Math.cos(rx) - Z * Math.sin(rx); Z = y * Math.sin(rx) + Z * Math.cos(rx);
+    const p = 1 + Z * .0016;
+    return [C + X * p * s, cy + Y * p * s, Z];
+  };
+  const swell = 1 + level(t) * .14;
+  T.glow(C, cy, 110 * s, .16);
+  for (let i = 0; i < 260; i++) {
+    const u = rnd(i, 1) * 2 - 1, v = rnd(i, 2) * TAU, r = (66 + rnd(i, 3) * 44) * swell;
+    const q = Math.sqrt(1 - u * u);
+    const [x, y, z] = project(r * q * Math.cos(v), r * u, r * q * Math.sin(v), k * .35, .35);
+    const depth = (z + 110) / 220;
+    T.dot(x, y, (.6 + depth * 1.5) * Math.max(s, .6), .2 + depth * .75);
+  }
+  // ring: radius, tilt, spin, roll, width. Roll crosses the rings like a gyroscope.
+  [[98, 1.2, .45, .35, 5], [86, .9, -.7, -.9, 7], [70, 1.35, 1.1, 1.45, 6], [50, .6, 1.7, -.3, 3]].forEach(([r, tilt, sp, roll, w]) => {
+    let prev = null;
+    const turn = roll + Math.sin(k * sp * .5) * .35;
+    for (let i = 0; i <= 72; i++) {
+      const a = i / 72 * TAU;
+      const q = project(r * Math.cos(a), 0, r * Math.sin(a), k * sp, tilt);
+      const dx = q[0] - C, dy = q[1] - cy;
+      const p = [C + dx * Math.cos(turn) - dy * Math.sin(turn), cy + dx * Math.sin(turn) + dy * Math.cos(turn), q[2]];
+      if (prev && (i + Math.floor(sp * 10)) % 36 > 4) T.line(prev[0], prev[1], p[0], p[1], w * s, .12 + (p[2] + r) / (2 * r) * .45);
+      prev = p;
+    }
+  });
+  const beat = 1 + Math.sin(t * 2.4) * .05 + level(t) * .5;
+  T.glow(C, cy, 46 * s * beat, .85);
+  T.arc(30 * s * beat, 0, TAU, 1.2, .7, C, cy);
+  g.fillStyle = "rgba(235,255,255,.95)"; g.beginPath(); g.arc(C, cy, 9 * s * beat, 0, TAU); g.fill();
+}
+
+/* B: flat instrument panel: segmented rings, ticks, a readout in the middle. */
+function hud(g, t, T, k, cy, s) {
+  const ring = (r, parts, fill, rot, w, a) => {
+    for (let i = 0; i < parts; i++) {
+      const a0 = rot + i / parts * TAU;
+      T.arc(r * s, a0, a0 + TAU / parts * fill, w * s, a, C, cy);
+    }
+  };
+  T.glow(C, cy, 100 * s, .12);
+  for (let i = 0; i < 90; i++) {
+    const a = i / 90 * TAU, long = i % 15 === 0;
+    const r0 = (long ? 106 : 111) * s, r1 = 118 * s;
+    T.line(C + Math.cos(a) * r0, cy + Math.sin(a) * r0, C + Math.cos(a) * r1, cy + Math.sin(a) * r1, 1, long ? .8 : .3);
+  }
+  ring(98, 3, .72, k * .5, 7, .55);
+  ring(86, 40, .45, -k * .25, 5, .35);
+  ring(74, 1, .3 + .1 * Math.sin(k), k * 1.2, 3, .95);
+  ring(74, 1, .12, k * 1.2 + Math.PI, 3, .6);
+  ring(62, 4, .85, -k * .8, 1.5, .5);
+  const sweep = k * 1.6;
+  for (let i = 0; i < 18; i++) T.arc(48 * s, sweep - i * .09, sweep - (i - 1) * .09, 14 * s, .3 * (1 - i / 18), C, cy);
+  T.arc(36 * s, 0, TAU, 1, .5, C, cy);
+  T.glow(C, cy, 36 * s, .3 + level(t) * .6);
+  if (s > .6) text(g, "PABLO", C, cy, 17, "#eaffff", 3);
+  else T.dot(C, cy, 8, .95);
+}
+
+/* C: a ring of bars that moves with your voice and with Pablo's work. */
+function voice(g, t, T, k, cy, s) {
+  T.glow(C, cy, 105 * s, .14 + level(t) * .2);
+  for (let i = 0; i < 72; i++) {
+    const a = i / 72 * TAU - Math.PI / 2;
+    let h = 3 + 3 * Math.abs(Math.sin(i * .5 + t * 1.6));
+    if (state === "listening") h = 4 + level(t + i * .013) * 40 * (.35 + .65 * Math.abs(Math.sin(i * 1.7 + t * 9)));
+    if (state === "thinking")  h = 4 + 30 * Math.pow(Math.max(0, Math.cos(a - k * 1.4)), 8);
+    if (state === "offline")   h = 2;
+    const r0 = 66 * s, r1 = r0 + h * s;
+    T.line(C + Math.cos(a) * r0, cy + Math.sin(a) * r0, C + Math.cos(a) * r1, cy + Math.sin(a) * r1, 3.2 * s, .85);
+  }
+  T.arc(58 * s, 0, TAU, 1.5, .9, C, cy);
+  T.arc(112 * s, k * .4, k * .4 + 1.9, 1.5, .5, C, cy);
+  T.arc(112 * s, k * .4 + Math.PI, k * .4 + Math.PI + 1.9, 1.5, .5, C, cy);
+  for (let j = 0; j < 3; j++) {
+    g.beginPath();
+    for (let x = -50; x <= 50; x += 2) {
+      const env = Math.cos(x / 50 * Math.PI / 2);
+      const amp = (state === "offline" ? 1 : 5 + level(t) * 26) * env;
+      const y = cy + Math.sin(x * .12 + t * (4 + j) * Math.max(.3, STATES[state].speed * .6) + j * 2) * amp * s;
+      x === -50 ? g.moveTo(C + x * s, y) : g.lineTo(C + x * s, y);
+    }
+    g.lineWidth = 2 - j * .5; g.strokeStyle = T.col(.95 - j * .3); g.stroke();
+  }
+}
+
+/* D: Pablo as a character: two hologram eyes that show how it feels. */
+function eyes(g, t, T, k, cy, s) {
+  T.glow(C, cy, 115 * s, .12);
+  T.arc(108 * s, k * .5, k * .5 + 4.2, 2, .6, C, cy);
+  T.arc(98 * s, -k * .8, -k * .8 + 1.4, 5, .45, C, cy);
+  T.arc(98 * s, -k * .8 + 3, -k * .8 + 4, 5, .25, C, cy);
+  for (let i = 0; i < 40; i++) {
+    const a = rnd(i, 4) * TAU + k * .2 * (rnd(i, 5) + .3), r = (82 + rnd(i, 6) * 46) * s;
+    T.dot(C + Math.cos(a) * r, cy + Math.sin(a) * r, .7 + rnd(i, 7), .25 + .5 * rnd(i, 8));
+  }
+  const blink = (t % 4.2) < .12;
+  let w = 36, h = 50, look = 0, lift = 0;
+  if (state === "listening") { w = 42; h = 54 + level(t) * 16; }
+  if (state === "thinking")  { h = 26; look = Math.sin(t * 3) * 14; lift = -6; }
+  if (state === "asking")    { w = 40; h = 44; }
+  if (state === "offline")   { h = 5; }
+  if (blink && state !== "offline") h = 5;
+  [-1, 1].forEach(side => {
+    const x = C + (side * 34 + look) * s, y = cy + lift * s;
+    const hh = state === "asking" && side > 0 ? h + 10 : h;
+    T.glow(x, y, 46 * s, .4);
+    g.fillStyle = T.col(.96);
+    g.beginPath();
+    if (state === "reply" && !blink) {                       // happy arches
+      g.lineCap = "round"; g.lineWidth = 11 * s; g.strokeStyle = T.col(.96);
+      g.arc(x, y + 10 * s, 19 * s, Math.PI * 1.08, Math.PI * 1.92); g.stroke(); g.lineCap = "butt";
+    } else if (state === "error") {                          // slanted
+      g.moveTo(x - w / 2 * s, y - (side < 0 ? 18 : 2) * s);
+      g.lineTo(x + w / 2 * s, y - (side < 0 ? 2 : 18) * s);
+      g.lineTo(x + w / 2 * s, y + 16 * s); g.lineTo(x - w / 2 * s, y + 16 * s); g.fill();
+    } else {
+      g.roundRect(x - w / 2 * s, y - hh / 2 * s, w * s, hh * s, Math.min(14, hh / 2) * s); g.fill();
+    }
+  });
+}
+
+const DESIGNS = [
+  { id: "A", name: "Orb", draw: orb, note: "Closest to your picture: 3D particles and gyroscope rings. Heaviest for the board." },
+  { id: "B", name: "HUD", draw: hud, note: "Iron Man instrument panel: sharp rings and a readout. Light to draw." },
+  { id: "C", name: "Voice", draw: voice, note: "A ring that moves with your voice. Best for talking. Light to draw." },
+  { id: "D", name: "Eyes", draw: eyes, note: "Jarvis look, but still a pet with a face. Light to draw." },
+];
+
+// ---- the parts every design shares: name, status, message, buttons
+function chrome(g, t, T) {
+  const S = STATES[state];
+  text(g, "PABLO", C, 26, 13, "#e8fbff", 6);
+  text(g, S.status, C, 43, 9, T.col(.9), 3);
+
+  const lines = TEXT[state];
+  if (lines) lines.forEach((l, i) => text(g, l, C, 214 + i * 20, 13, "#e8fbff"));
+
+  // talk button with a ring, gear and keyboard on each side
+  const down = state === "listening";
+  T.glow(C, 310, 38, down ? .7 : .25);
+  T.arc(26, 0, TAU, down ? 4 : 2, .95, C, 310);
+  T.arc(31, t * 1.2, t * 1.2 + 1.6, 1.5, .6, C, 310);
+  g.fillStyle = "#eaffff";
+  g.beginPath(); g.roundRect(C - 5, 298, 10, 16, 5); g.fill();
+  g.strokeStyle = "#eaffff"; g.lineWidth = 2;
+  g.beginPath(); g.arc(C, 309, 9, 0, Math.PI); g.stroke();
+  T.line(C, 318, C, 323, 2, 1);
+  [-70, 70].forEach(dx => T.arc(17, 0, TAU, 1.2, .5, C + dx, 298));
+  for (let i = 0; i < 3; i++) {                               // sliders icon
+    T.line(C - 77, 292 + i * 6, C - 63, 292 + i * 6, 1.4, .9);
+    T.dot(C - 74 + i * 4, 292 + i * 6, 2.3, 1);
+  }
+  for (let y = 0; y < 2; y++) for (let x = 0; x < 4; x++) T.dot(C + 63 + x * 4.7, 294 + y * 5, 1.4, .95);
+  T.line(C + 65, 304, C + 75, 304, 1.6, .9);
+}
+
+// ---- page
+const grid = document.getElementById("grid");
+const screens = DESIGNS.map(d => {
+  const fig = document.createElement("figure");
+  fig.innerHTML = `<canvas></canvas><figcaption><b>${d.id} · ${d.name}</b><span>${d.note}</span></figcaption>`;
+  grid.appendChild(fig);
+  const canvas = fig.querySelector("canvas");
+  canvas.width = canvas.height = 720;
+  const g = canvas.getContext("2d");
+  return { d, g, rgb: [...STATES.idle.rgb], cy: 180, s: 1 };
+});
+
+const nav = document.getElementById("states");
+for (const [key, S] of Object.entries(STATES)) {
+  const b = document.createElement("button");
+  b.textContent = S.label;
+  b.setAttribute("aria-pressed", key === state);
+  b.onclick = () => {
+    state = key;
+    nav.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  };
+  nav.appendChild(b);
+}
+
+let last = performance.now(), t = 0, k = 0;
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  t += dt; k += dt * STATES[state].speed;
+  // With a message on screen the animation moves up and shrinks to make room.
+  const small = !!TEXT[state];
+  for (const sc of screens) {
+    const ease = 1 - Math.pow(.001, dt);
+    sc.cy += ((small ? 126 : 164) - sc.cy) * ease;
+    sc.s += ((small ? .56 : 1) - sc.s) * ease;
+    sc.rgb = sc.rgb.map((v, i) => v + (STATES[state].rgb[i] - v) * ease);
+    const g = sc.g;
+    g.setTransform(2, 0, 0, 2, 0, 0);
+    g.globalCompositeOperation = "source-over";
+    g.fillStyle = "#01050a"; g.fillRect(0, 0, 360, 360);
+    g.globalCompositeOperation = "lighter";
+    const T = tools(g, sc.rgb);
+    sc.d.draw(g, t, T, k, sc.cy, sc.s);
+    chrome(g, t, T);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+# Downloaded build tools and third-party sources
+/tools/
+/vendor/
+# Created by "setup": the folder Pablo's agent works in
+/pet-home/
+.DS_Store
