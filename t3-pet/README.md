@@ -19,8 +19,8 @@ pet (ESP32) --home Wi-Fi, or Tailscale--> bridge on your Mac --> T3 Code (chats 
 | Part | State |
 |---|---|
 | PabloOS 2 screens (0.4.0) | Pass the simulator. Flashed: the board starts, joins Wi-Fi, reaches the bridge, rests and reads the battery. |
-| New touch controls, swipes, sounds, quiet stop | **Not yet tried by hand on the board.** |
-| Chat, voice messages, spoken replies, BOOT button | Worked on the board with 0.3.0. |
+| Touch controls, swipes, sounds, voice chat (0.4.0) | Tried by hand on the board: work. |
+| BOOT button | Works. |
 | Tailscale | Worked from a phone hotspot with 0.3.0. |
 
 ## Set it up
@@ -388,12 +388,8 @@ Copied code: Waveshare's board support (Apache-2.0) and MicroLink (MIT and BSD-3
 
 ## Left to do
 
-To try by hand on the board:
-- [ ] Are the rings easy to hit? Do swipes and list scrolling feel right?
-- [ ] Quiet stop: does it stop when you finish, and not in the middle of a sentence? The log shows
-      `recorded … room …, loudest …`, which is what to tune it by (`main/audio.c`).
-- [ ] Chimes and volume.
-- [ ] Forget a network, Make home, Tailscale on and off, each colour.
+If quiet stop ever cuts you off, or does not stop, tune it in `main/audio.c`. The board's log
+shows `recorded … room …, loudest …` for each recording.
 
 Known limits and ideas:
 - The screen shows plain ASCII only: no Russian (Cyrillic) or emoji. It needs an extra font, plus a

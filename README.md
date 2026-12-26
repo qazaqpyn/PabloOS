@@ -6,9 +6,8 @@ small bridge program on your Mac over home Wi-Fi, or over Tailscale when you are
 
 ![Pablo's screens, drawn by the simulator](t3-pet/docs/screens.png)
 
-> **Version 0.4.0, PabloOS 2.** The redesigned screens pass the simulator and start up on the real
-> board; the new touch controls and sounds have not all been tried by hand yet. See
-> [CHANGELOG.md](CHANGELOG.md).
+> **Version 0.4.0, PabloOS 2.** The redesigned screens pass the simulator, and they work on the
+> real board. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Where to look
 
