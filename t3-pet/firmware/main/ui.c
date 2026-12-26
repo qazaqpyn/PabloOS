@@ -29,7 +29,7 @@
 
 typedef enum {
     P_HOME, P_LISTEN, P_CONFIRM, P_THINK, P_REPLY, P_ASK, P_CHATS, P_SETTINGS, P_WIFI, P_NETWORK,
-    P_VOLUME, P_SCREEN, P_ABOUT, P_QUICK, P_SAY, P_KEYBOARD, P_QR, P_REST
+    P_VOLUME, P_SCREEN, P_TIME, P_ABOUT, P_QUICK, P_SAY, P_KEYBOARD, P_QR, P_REST
 } page_t;
 
 static page_t page = P_HOME;
@@ -37,6 +37,7 @@ static lv_obj_t *root;              // everything on the current page; replaced 
 static lv_obj_t *status_label;      // the line under PABLO, on the pages that have it
 static lv_obj_t *list, *thumb_track, *thumb;
 static lv_obj_t *ts_value, *textarea, *clock_label;
+static lv_obj_t *hour_label, *minute_label, *mac_label;
 
 static pet_mood_t mood = PET_IDLE;
 static uint32_t mood_since;
@@ -489,7 +490,10 @@ static void build_chats(void)
 
 // ---------------------------------------------------------------- settings
 
-enum { S_WIFI, S_TAILSCALE, S_VOLUME, S_REPLIES, S_MIC, S_CHECK, S_QUIET, S_SOUNDS, S_SCREEN, S_COLOUR, S_BRAIN, S_ABOUT };
+enum { S_WIFI, S_TAILSCALE, S_VOLUME, S_REPLIES, S_MIC, S_CHECK, S_QUIET, S_SOUNDS, S_SCREEN, S_TIME, S_COLOUR, S_BRAIN, S_ABOUT };
+
+static int clock_now(void);
+static void clock_text(char *out, size_t size);
 
 static void on_settings(lv_event_t *e)
 {
@@ -520,6 +524,7 @@ static void on_setting(lv_event_t *e)
     case S_WIFI:    scanning = true; net_scan_wifi(); show(P_WIFI); return;
     case S_VOLUME:  show(P_VOLUME); return;
     case S_SCREEN:  show(P_SCREEN); return;
+    case S_TIME:    show(P_TIME); return;
     case S_ABOUT:   show(P_ABOUT); return;
     case S_TAILSCALE: {
         bool on = !net_tailscale_enabled();
@@ -575,6 +580,9 @@ static void build_settings(void)
     row(I_QUIET, "Quiet stop", on_off(prefs.quiet), on_setting, S_QUIET);
     row(I_BELL, "Sounds", on_off(prefs.sounds), on_setting, S_SOUNDS);
     row(I_SUN, "Screen", bright, on_setting, S_SCREEN);
+    char time[8];
+    clock_text(time, sizeof(time));
+    row(I_CLOCK, "Time", clock_at_sync < 0 ? "Not set" : time, on_setting, S_TIME);
     row(I_DROP, "Colour", THEME_NAMES[prefs.colour % 4], on_setting, S_COLOUR);
     row(I_SPARK, "Brain", BRAIN_NAMES[prefs.brain % 3], on_setting, S_BRAIN);
     row(I_INFO, "About", PABLO_VERSION, on_setting, S_ABOUT);
@@ -654,6 +662,77 @@ static void build_screen(void)
     ring(182, 140, 122, 96, 238, 182, 60, I_PLUS, 28, NULL, true, on_brightness, 10);
     area(root, 60, 232, 240, 56, on_rest_time, 0);
     words(root, 250, 240, REST_NAMES[prefs.rest % 4], F_LARGE, TEXT);
+    back_ring(I_BACK);
+}
+
+// ---- time: hours and minutes, each with a button above and below
+
+static void show_time(void)
+{
+    int now = clock_now();
+    char hours[4] = "--", minutes[4] = "--";
+    if (now >= 0) {
+        snprintf(hours, sizeof(hours), "%02d", now / 3600);
+        snprintf(minutes, sizeof(minutes), "%02d", now / 60 % 60);
+    }
+    if (strcmp(lv_label_get_text(hour_label), hours)) lv_label_set_text(hour_label, hours);
+    if (strcmp(lv_label_get_text(minute_label), minutes)) lv_label_set_text(minute_label, minutes);
+}
+
+static void show_mac_time(void)
+{
+    lv_label_set_text(mac_label, prefs.mac_time ? "Mac sets it: On" : "Mac sets it: Off");
+}
+
+static void on_time_step(lv_event_t *e)
+{
+    int step = (int)(intptr_t)lv_event_get_user_data(e);
+    int now = clock_now();
+    if (now < 0) now = 12 * 3600;                       // never set: start at noon
+    else {
+        if (step == 60 || step == -60) now -= now % 60;  // a new minute starts at its beginning
+        now = (now + step + 86400) % 86400;
+    }
+    prefs.mac_time = 0;                                 // or the Mac would undo it at once
+    net_save_prefs();
+    clock_at_sync = now;
+    clock_synced = lv_tick_get();
+    net_set_clock(now);
+    show_time();
+    show_mac_time();
+}
+
+static void on_mac_time(lv_event_t *e)
+{
+    prefs.mac_time = !prefs.mac_time;
+    net_save_prefs();
+    show_mac_time();
+}
+
+// A tap moves one step; holding keeps going.
+static void time_ring(int x, int y, int cx, int cy, icon_t icon, int step)
+{
+    lv_obj_t *a = ring(x, y, 122, 72, cx, cy, 52, icon, 26, NULL, true, NULL, 0);
+    lv_obj_add_event_cb(a, on_time_step, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)step);
+    lv_obj_add_event_cb(a, on_time_step, LV_EVENT_LONG_PRESSED_REPEAT, (void *)(intptr_t)step);
+}
+
+static void build_time(void)
+{
+    words(root, 22, 200, "Time", F_TEXT, MUTED);
+    time_ring(56, 46, 122, 82, I_PLUS, 3600);
+    time_ring(182, 46, 238, 82, I_PLUS, 60);
+    hour_label = words(root, 118, 90, "--", F_HUGE, TEXT);
+    lv_obj_set_x(hour_label, 122 - 45);
+    words(root, 116, 24, ":", F_HUGE, MUTED);
+    minute_label = words(root, 118, 90, "--", F_HUGE, TEXT);
+    lv_obj_set_x(minute_label, 238 - 45);
+    time_ring(56, 170, 122, 206, I_MINUS, -3600);
+    time_ring(182, 170, 238, 206, I_MINUS, -60);
+    area(root, 60, 242, 240, 46, on_mac_time, 0);
+    mac_label = words(root, 254, 240, "", F_TEXT, TEXT);
+    show_time();
+    show_mac_time();
     back_ring(I_BACK);
 }
 
@@ -919,14 +998,17 @@ static void build_qr(void)
 
 // ---------------------------------------------------------------- resting
 
+static int clock_now(void)     // seconds since midnight; -1: not known
+{
+    if (clock_at_sync < 0) return -1;
+    return (clock_at_sync + lv_tick_elaps(clock_synced) / 1000) % 86400;
+}
+
 static void clock_text(char *out, size_t size)
 {
-    if (clock_at_sync < 0) {
-        snprintf(out, size, "--:--");
-        return;
-    }
-    int now = (clock_at_sync + lv_tick_elaps(clock_synced) / 1000) % 86400;
-    snprintf(out, size, "%02d:%02d", now / 3600, now / 60 % 60);
+    int now = clock_now();
+    if (now < 0) snprintf(out, size, "--:--");
+    else snprintf(out, size, "%02d:%02d", now / 3600, now / 60 % 60);
 }
 
 static void wake(void)
@@ -960,7 +1042,7 @@ static void (*const BUILD[])(void) = {
     [P_THINK] = build_think,     [P_REPLY] = build_reply,       [P_ASK] = build_ask,
     [P_CHATS] = build_chats,     [P_SETTINGS] = build_settings, [P_WIFI] = build_wifi,
     [P_NETWORK] = build_network, [P_VOLUME] = build_volume,     [P_SCREEN] = build_screen,
-    [P_ABOUT] = build_about,     [P_QUICK] = build_quick,       [P_SAY] = build_say,
+    [P_TIME] = build_time,       [P_ABOUT] = build_about,     [P_QUICK] = build_quick,       [P_SAY] = build_say,
     [P_KEYBOARD] = build_keyboard, [P_QR] = build_qr,           [P_REST] = build_rest,
 };
 
@@ -972,9 +1054,10 @@ static void show(page_t which)
         lv_obj_delete_async(root);      // often called from one of its own buttons
     }
     status_label = list = thumb = thumb_track = ts_value = textarea = clock_label = NULL;
+    hour_label = minute_label = mac_label = NULL;
     if (which != page) {
         static const char *const NAMES[] = {"home", "listen", "confirm", "think", "reply", "ask", "chats", "settings",
-            "wifi", "network", "volume", "screen", "about", "quick", "say", "keyboard", "qr", "rest"};
+            "wifi", "network", "volume", "screen", "time", "about", "quick", "say", "keyboard", "qr", "rest"};
         ESP_LOGI("ui", "screen: %s (last touch %u s ago)", NAMES[which],
                  (unsigned)(lv_display_get_inactive_time(NULL) / 1000));
     }
@@ -1005,6 +1088,7 @@ static void go_back(void)
     case P_WIFI:
     case P_VOLUME:
     case P_SCREEN:
+    case P_TIME:
     case P_ABOUT:
     case P_QR:      show(P_SETTINGS); break;
     case P_NETWORK: show(P_WIFI); break;
@@ -1141,6 +1225,7 @@ static void animate(lv_timer_t *timer)
         clock_text(now, sizeof(now));
         if (strcmp(lv_label_get_text(clock_label), now)) lv_label_set_text(clock_label, now);
     }
+    if (page == P_TIME) show_time();
     rest_when_idle();
 
     float to_s = orb_s, to_y = orb_y;

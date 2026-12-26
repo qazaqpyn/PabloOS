@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 (26 December 2026)
+
+- The resting screen keeps the time on the board's clock chip, so it shows without the Mac.
+- **Settings → Time** sets that clock by hand. The Mac can keep it right for you, or not.
+
 ## 0.4.0 (26 December 2026), PabloOS 2
 
 The whole screen was redesigned (`t3-pet/docs/pablo-os-2.html`). **Restart the bridge** after

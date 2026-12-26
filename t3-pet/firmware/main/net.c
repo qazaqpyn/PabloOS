@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "app.h"
+#include "bsp/board.h"
 #include "bsp/esp-bsp.h"
 #include "cJSON.h"
 #include "driver/i2c_master.h"
@@ -85,9 +86,9 @@ static void load_settings(void)
     uint8_t on = 0;
     nvs_get_u8(h, "ts_on", &on);
     ts_on = on;
-    prefs_t saved;
+    prefs_t saved = PREFS_DEFAULT;    // settings added since they were saved keep their default
     size = sizeof(saved);
-    if (nvs_get_blob(h, "prefs", &saved, &size) == ESP_OK && size == sizeof(saved)) {
+    if (nvs_get_blob(h, "prefs", &saved, &size) == ESP_OK) {
         prefs = saved;
     } else {
         uint8_t speak = 1;            // 0.2 and 0.3 only had a speaker on/off
@@ -480,6 +481,36 @@ static void show_error(int status, const cJSON *json, pet_mood_t mood)
     ui_note(mood, text);
 }
 
+// ---------------------------------------------------------------- clock
+
+// The board's clock chip keeps the time of day. You set it in Settings, or the Mac does while
+// "Mac sets it" is on. Pablo never shows a date, so the date is only a marker: the chip is given
+// 2025 when nobody has ever set it.
+static volatile int clock_to_set = -1;   // set by hand, waiting to be written
+static int64_t clock_asked;
+
+static int rtc_seconds(void)   // since midnight; -1: not set
+{
+    bsp_sensor_datetime_t t;
+    if (bsp_rtc_get_datetime(&t) != ESP_OK || t.year < 2026) return -1;
+    return t.hour * 3600 + t.minute * 60 + t.second;
+}
+
+static void write_clock(int seconds)
+{
+    bsp_sensor_datetime_t t = { .year = 2026, .month = 1, .day = 1, .weekday = 4,
+                                .hour = seconds / 3600, .minute = seconds / 60 % 60, .second = seconds % 60 };
+    if (bsp_rtc_set_datetime(&t) == ESP_OK) ESP_LOGI(TAG, "clock chip set to %02d:%02d", t.hour, t.minute);
+}
+
+static void clock_from_mac(int seconds)
+{
+    if (!prefs.mac_time) return;
+    ui_clock(seconds);
+    int have = rtc_seconds();
+    if (have < 0 || abs(have - seconds) > 2) write_clock(seconds);
+}
+
 // ---------------------------------------------------------------- chat
 
 // Show the bridge's state, but only when something changed.
@@ -573,7 +604,7 @@ static void poll_state(void)
         if (offline_shown) last_seq = -1;
         offline_shown = false;
         const cJSON *clock = cJSON_GetObjectItem(json, "clock");
-        if (cJSON_IsNumber(clock)) ui_clock(clock->valueint);
+        if (cJSON_IsNumber(clock)) clock_from_mac(clock->valueint);
         apply_state(json);
     } else if (!offline_shown) {
         offline_shown = true;
@@ -734,6 +765,9 @@ static void net_task(void *arg)
     ui_tailscale(ts_on, ts_on ? "Waiting for Wi-Fi" : "Off");
     if (nets.count == 0) ui_note(PET_ASK, "Hi! Tap the gear, then Wi-Fi, to get me online.");
     int64_t next_battery = 0, save_at = 0;
+    int kept = bsp_rtc_init() == ESP_OK ? rtc_seconds() : -1;
+    if (kept >= 0) ui_clock(kept);
+    ESP_LOGI(TAG, "clock chip: %s", kept >= 0 ? "has the time" : "no time set");
 
     for (;;) {
         if (prefs_dirty) {            // wait a moment, in case more settings are being tapped
@@ -743,6 +777,11 @@ static void net_task(void *arg)
         if (save_at && esp_timer_get_time() >= save_at) {
             save_at = 0;
             save_settings();
+        }
+        if (clock_to_set >= 0) {      // the time moved on while this waited
+            int seconds = clock_to_set + (int)((esp_timer_get_time() - clock_asked) / 1000000);
+            clock_to_set = -1;
+            write_clock(seconds % 86400);
         }
         if (esp_timer_get_time() >= next_battery) {
             int percent = battery_percent();
@@ -801,6 +840,7 @@ void net_send_voice(int16_t *samples, size_t count) { post((cmd_t){ .kind = CMD_
 void net_set_tailscale(bool on) { post((cmd_t){ .kind = CMD_TS, .on = on }); }
 bool net_tailscale_enabled(void) { return ts_on; }
 void net_save_prefs(void) { prefs_dirty = true; }
+void net_set_clock(int seconds) { clock_asked = esp_timer_get_time(); clock_to_set = seconds; }
 void net_replay(void) { post((cmd_t){ .kind = CMD_REPLAY }); }
 void net_send_brain(void) { post((cmd_t){ .kind = CMD_BRAIN }); }
 void net_forget_wifi(const char *ssid) { post((cmd_t){ .kind = CMD_FORGET, .a = strdup(ssid) }); }

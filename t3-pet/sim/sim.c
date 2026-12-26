@@ -70,6 +70,7 @@ void net_send_text(const char *t){ note("send_text '%s'",t); }
 void net_send_voice(int16_t *s,size_t n){ (void)n; free(s); }
 void net_replay(void){ note("replay"); }
 void net_send_brain(void){ note("brain %d",prefs.brain); }
+void net_set_clock(int s){ note("set_clock %02d:%02d",s/3600,s/60%60); }
 void net_set_tailscale(bool on){ ts=on; note("tailscale %d",on); }
 bool net_tailscale_enabled(void){ return ts; }
 void net_scan_wifi(void){ note("scan"); }
@@ -173,6 +174,15 @@ int main(void){
     tap(112,296); run(200);
     tap_row("Screen"); run(300); shot("22_screen"); tap(122,182); if(prefs.brightness!=70 || bright!=70){ failures++; printf("FAIL brightness %d\n",prefs.brightness); }
     tap(180,262); if(prefs.rest!=2){ failures++; printf("FAIL rest time %d\n",prefs.rest); } prefs.rest=1;
+    swipe_right(); calls[0]=0;
+    ui_clock(14*3600+32*60+40);
+    tap_row("Time"); run(300); shot("38_time"); expect("opening Time changes nothing","");
+    tap(122,82); expect("hour up","set_clock 15:32");
+    if(prefs.mac_time){ failures++; puts("FAIL setting by hand leaves Mac sync on"); }
+    tap(238,206); expect("minute down","set_clock 15:31");
+    calls[0]=0; hold(238,82,1200); if(!strstr(calls,"set_clock 15:35")){ failures++; printf("FAIL holding does not repeat: %s\n",calls); } calls[0]=0;
+    run(1000); shot("39_time_by_hand");
+    tap(180,265); if(!prefs.mac_time){ failures++; puts("FAIL Mac sync does not come back on"); }
     swipe_right(); calls[0]=0;
     tap_row("Brain"); expect("Brain","brain 1");
     shot("23_settings_end");

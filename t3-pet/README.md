@@ -120,6 +120,7 @@ The screens are drawn in [docs/pablo-os-2.html](docs/pablo-os-2.html).
 | Quiet stop | After a tap, stop recording when you have been quiet for about 1.6 seconds. |
 | Sounds | Chimes when listening starts and ends, and when a reply arrives. |
 | Screen | Brightness, and when to rest (30 s, 1 min, 5 min, never). |
+| Time | Set hours and minutes (hold to run through them). **Mac sets it** lets the bridge keep it right; changing the time yourself turns that off. |
 | Colour | Cyan, amber, violet or green. |
 | Brain | Haiku, Sonnet or Opus, for **new** chats. |
 | About | Version, battery, network, Tailscale address, restart. |
@@ -137,7 +138,8 @@ and the words under the name show what is going on:
 | Dim grey-blue | Offline | Cannot reach the Mac |
 
 After a while without a touch the screen dims and shows the time and battery. Tap to wake it; a
-new reply or question wakes it too. The clock comes from the Mac.
+new reply or question wakes it too. The time is kept on the board's clock chip. It shows
+`--:--` until you set it in **Settings → Time**, or the Mac does.
 
 **Where it connects:**
 

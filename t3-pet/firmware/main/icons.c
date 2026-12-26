@@ -36,6 +36,7 @@ static const char *const PATHS[I_COUNT] = {
     [I_SPARK]  = "M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z",
     [I_INFO]   = CIRCLE("3", "12", "9", "18") "M12 11v6M12 7.5h.1",
     [I_HOME]   = "M3 11l9-8 9 8M5 9.5V21h14V9.5",
+    [I_CLOCK]  = CIRCLE("3", "12", "9", "18") "M12 7v5l3.5 2",
 };
 
 // ---------------------------------------------------------------- path to line pieces

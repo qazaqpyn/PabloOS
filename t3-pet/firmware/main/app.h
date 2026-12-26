@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PABLO_VERSION    "0.4.0"
+#define PABLO_VERSION    "0.4.1"
 #define MAX_SAVED_NETS   5
 #define MAX_SCAN         24
 #define CHAT_PAGE        8      // chats per request; the bridge sends this many
@@ -28,10 +28,11 @@ typedef struct {
     uint8_t rest;         // 0: 30 s, 1: 1 min, 2: 5 min, 3: never
     uint8_t colour;       // 0..3
     uint8_t brain;        // 0 haiku, 1 sonnet, 2 opus
-} prefs_t;
+    uint8_t mac_time;     // the Mac keeps the clock right; setting it by hand turns this off
+} prefs_t;   // new settings go at the end, so saved ones survive an update
 
 #define PREFS_DEFAULT { .volume = 80, .brightness = 80, .replies = REPLY_BOTH, .mic = 1, .check = 1, \
-                        .quiet = 1, .sounds = 1, .rest = 1 }
+                        .quiet = 1, .sounds = 1, .rest = 1, .mac_time = 1 }
 
 extern prefs_t prefs;
 
@@ -61,6 +62,7 @@ void net_send_text(const char *text);
 void net_send_voice(int16_t *samples, size_t count);   // takes ownership of samples
 void net_replay(void);                                 // say the latest reply again
 void net_send_brain(void);                             // tell the bridge which model to use
+void net_set_clock(int seconds_since_midnight);        // set the board's clock chip
 void net_set_tailscale(bool on);
 bool net_tailscale_enabled(void);
 void net_scan_wifi(void);
